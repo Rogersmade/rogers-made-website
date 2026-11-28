@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#11110f">
+<title>Admin | Rogers Made</title>
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="/assets/css/admin.css">
+</head>
+<body>
+
+<header class="a-header">
+  <a class="a-logo" href="/admin/"><img src="/assets/images/brand/rogers-made-logo-160.webp" width="56" height="55" alt="Rogers Made"><span>Admin</span></a>
+  <nav class="a-tabs" data-when="in" hidden aria-label="Admin sections">
+    <button type="button" class="a-tab is-active" data-tab="products">Products</button>
+    <button type="button" class="a-tab" data-tab="video">Homepage Video</button>
+  </nav>
+  <div class="a-header-end" data-when="in" hidden>
+    <a class="a-link" href="/" target="_blank" rel="noopener">View site</a>
+    <button type="button" class="a-link" data-logout>Log out</button>
+  </div>
+</header>
+
+<main class="a-main">
+  <div class="a-toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- Login -->
+  <section class="a-auth" data-view="login" hidden>
+    <form class="a-card" data-form="login" novalidate>
+      <h1>Admin login</h1>
+      <p class="a-muted">Private area for managing the Rogers Made shop.</p>
+      <label>Email<input type="email" name="email" autocomplete="username" required></label>
+      <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+      <p class="a-error" data-error hidden></p>
+      <button class="a-btn a-btn-primary" type="submit">Log in</button>
+      <button class="a-link a-small" type="button" data-show="forgot">Forgotten your password?</button>
+    </form>
+  </section>
+
+  <section class="a-auth" data-view="forgot" hidden>
+    <form class="a-card" data-form="forgot" novalidate>
+      <h1>Reset password</h1>
+      <p class="a-muted">Enter your admin email and we'll send you a link to set a new password.</p>
+      <label>Email<input type="email" name="email" autocomplete="username" required></label>
+      <p class="a-error" data-error hidden></p>
+      <button class="a-btn a-btn-primary" type="submit">Send reset link</button>
+      <button class="a-link a-small" type="button" data-show="login">Back to login</button>
+    </form>
+  </section>
+
+  <section class="a-auth" data-view="password" hidden>
+    <form class="a-card" data-form="password" novalidate>
+      <h1>Choose a password</h1>
+      <p class="a-muted">Use at least 10 characters. A short phrase works well.</p>
+      <label>New password<input type="password" name="password" autocomplete="new-password" minlength="10" required></label>
+      <label>Repeat password<input type="password" name="confirm" autocomplete="new-password" minlength="10" required></label>
+      <p class="a-error" data-error hidden></p>
+      <button class="a-btn a-btn-primary" type="submit">Save password</button>
+    </form>
+  </section>
+
+  <!-- Products -->
+  <section data-view="products" hidden>
+    <div class="a-bar">
+      <div>
+        <h1>Products</h1>
+        <p class="a-muted" data-product-count></p>
+      </div>
+      <button type="button" class="a-btn a-btn-primary" data-new-product>+ Add product</button>
+    </div>
+    <ul class="a-list" data-product-list></ul>
+  </section>
+
+  <!-- Product editor -->
+  <section data-view="editor" hidden>
+    <form class="a-editor" data-form="product" novalidate>
+      <div class="a-bar">
+        <div>
+          <button type="button" class="a-link a-small" data-back>&larr; All products</button>
+          <h1 data-editor-title>New product</h1>
+        </div>
+      </div>
+
+      <fieldset class="a-card">
+        <legend>Basics</legend>
+        <label>Product name<input name="name" maxlength="150" required></label>
+        <label>Category<select name="category" required></select></label>
+        <div class="a-row3">
+          <label>Price (£)<input name="price" type="number" inputmode="decimal" min="0" step="0.01" required></label>
+          <label>Delivery (£)<input name="delivery" type="number" inputmode="decimal" min="0" step="0.01" required><small>0 = free</small></label>
+          <label>Stock<input name="stock" type="number" inputmode="numeric" min="0" step="1" required><small>0 = sold out</small></label>
+        </div>
+        <label>Delivery note <span class="a-opt">optional</span><input name="deliveryNote" maxlength="200" placeholder="e.g. Collection or local delivery only"></label>
+        <label>Label on product card <span class="a-opt">optional</span><input name="badge" maxlength="40" placeholder="e.g. One of a kind, Personalised"></label>
+      </fieldset>
+
+      <fieldset class="a-card">
+        <legend>Photos <span class="a-opt" data-photo-count></span></legend>
+        <p class="a-muted a-small">Up to 5 photos. The first one is the main photo. Large phone photos are fine: they're resized before uploading.</p>
+        <ul class="a-photos" data-photos></ul>
+        <label class="a-btn a-btn-ghost a-upload" data-add-photo>
+          + Add photos
+          <input type="file" accept="image/jpeg,image/png,image/webp,image/*" multiple hidden>
+        </label>
+      </fieldset>
+
+      <fieldset class="a-card">
+        <legend>Description</legend>
+        <label>Short summary <span class="a-opt">one sentence, used for Google and sharing</span><input name="summary" maxlength="300"></label>
+        <label>Full description<textarea name="description" rows="8" placeholder="Leave an empty line between paragraphs."></textarea></label>
+        <label>Bullet points <span class="a-opt">optional, one per line</span><textarea name="features" rows="4"></textarea></label>
+        <label>Details <span class="a-opt">optional, one per line as Label: value</span><textarea name="details" rows="4" placeholder="Timber: Solid oak&#10;Size: 20cm tall"></textarea></label>
+      </fieldset>
+
+      <fieldset class="a-card">
+        <legend>Personalisation</legend>
+        <label class="a-check"><input type="checkbox" name="hasPersonalisation"> Show a personalisation box for customers</label>
+        <label data-personal-hint>Hint shown inside the box<textarea name="personalisation" rows="3" maxlength="600" placeholder="e.g. The name you'd like engraved, and your choice of font."></textarea></label>
+      </fieldset>
+
+      <p class="a-error" data-error hidden></p>
+      <div class="a-actions">
+        <button type="button" class="a-btn a-btn-danger" data-delete hidden>Delete product</button>
+        <span class="a-spacer"></span>
+        <button type="button" class="a-btn a-btn-ghost" data-back>Cancel</button>
+        <button type="submit" class="a-btn a-btn-primary">Save product</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- Homepage video -->
+  <section data-view="video" hidden>
+    <div class="a-bar">
+      <div>
+        <h1>Homepage Video</h1>
+        <p class="a-muted">The workshop video banner directly under the logo on the homepage.</p>
+      </div>
+    </div>
+
+    <div class="a-card">
+      <div class="a-switch-row">
+        <div>
+          <h2>Show video banner</h2>
+          <p class="a-muted a-small" data-video-state></p>
+        </div>
+        <label class="a-switch"><input type="checkbox" data-video-enabled><span aria-hidden="true"></span><span class="a-sr">Show video banner on the homepage</span></label>
+      </div>
+    </div>
+
+    <div class="a-card">
+      <h2>Current video</h2>
+      <div class="a-frame" data-current-frame>
+        <video playsinline loop preload="none" data-current-video></video>
+        <button type="button" class="a-play" data-play-current>&#9654; Play current video</button>
+      </div>
+      <p class="a-muted a-small" data-current-info></p>
+      <button type="button" class="a-link a-small" data-restore hidden>Go back to the original workshop video</button>
+    </div>
+
+    <div class="a-card">
+      <h2>Replace video</h2>
+      <p class="a-muted a-small">MP4 files only, up to 20&nbsp;MB. For fast loading, aim for under 10&nbsp;MB: 720p, under a minute. To shrink a large video for free, use HandBrake (preset “Fast 720p30”) on a computer, or a video compressor app on your phone.</p>
+      <label class="a-btn a-btn-ghost a-upload">
+        Choose video…
+        <input type="file" accept="video/mp4" data-video-file hidden>
+      </label>
+      <div data-preview hidden>
+        <p class="a-small"><strong>Preview</strong> — this is how it will look on the homepage. Nothing changes on the website until you press Publish.</p>
+        <div class="a-frame a-frame-banner">
+          <video playsinline loop muted autoplay data-preview-video></video>
+          <button type="button" class="a-sound" data-preview-sound aria-label="Turn sound on">Sound off</button>
+        </div>
+        <p class="a-small" data-preview-info></p>
+        <div class="a-progress" data-progress hidden><span></span></div>
+        <p class="a-error" data-video-error hidden></p>
+        <div class="a-actions">
+          <span class="a-spacer"></span>
+          <button type="button" class="a-btn a-btn-ghost" data-preview-cancel>Cancel</button>
+          <button type="button" class="a-btn a-btn-primary" data-publish>Publish this video</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <p class="a-loading" data-view="loading">Loading…</p>
+</main>
+
+<script src="/assets/js/admin.js"></script>
+</body>
+</html>

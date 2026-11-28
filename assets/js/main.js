@@ -1,12 +1,20 @@
 /* =========================================================
    Rogers Made — site behaviour
-   You shouldn't need to edit this file. Products live in
-   products.js and contact details live in settings.js.
+   You shouldn't need to edit this file. Products are managed
+   in the admin dashboard (/admin/) and contact details live in
+   settings.js.
    ========================================================= */
 (function () {
   "use strict";
 
   document.documentElement.classList.add("js");
+
+  // Admin login emails (invite / password reset) link to the homepage:
+  // send them on to the admin page.
+  if (/^#(invite|recovery|confirmation|email_change)_token=/.test(location.hash)) {
+    location.replace("/admin/" + location.hash);
+    return;
+  }
 
   var SETTINGS = window.ROGERS_SETTINGS || { social: {}, currency: "£" };
   var PRODUCTS = window.ROGERS_PRODUCTS || [];
