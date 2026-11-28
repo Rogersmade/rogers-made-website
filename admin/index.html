@@ -15,6 +15,7 @@
   <a class="a-logo" href="/admin/"><img src="/assets/images/brand/rogers-made-logo-160.webp" width="56" height="55" alt="Rogers Made"><span>Admin</span></a>
   <nav class="a-tabs" data-when="in" hidden aria-label="Admin sections">
     <button type="button" class="a-tab is-active" data-tab="products">Products</button>
+    <button type="button" class="a-tab" data-tab="orders">Orders <span class="a-tab-count" data-new-orders hidden></span></button>
     <button type="button" class="a-tab" data-tab="video">Homepage Video</button>
   </nav>
   <div class="a-header-end" data-when="in" hidden>
@@ -128,6 +129,28 @@
         <button type="submit" class="a-btn a-btn-primary">Save product</button>
       </div>
     </form>
+  </section>
+
+  <!-- Orders -->
+  <section data-view="orders" hidden>
+    <div class="a-bar">
+      <div>
+        <h1>Orders</h1>
+        <p class="a-muted" data-order-count></p>
+      </div>
+      <button type="button" class="a-btn a-btn-ghost" data-refresh-orders>Refresh</button>
+    </div>
+
+    <div class="a-filters" role="group" aria-label="Filter orders by payment status" data-order-filters>
+      <button type="button" class="a-chip is-active" data-filter="all">All</button>
+      <button type="button" class="a-chip" data-filter="paid">Paid</button>
+      <button type="button" class="a-chip" data-filter="pending">Pending</button>
+      <button type="button" class="a-chip" data-filter="failed">Failed</button>
+      <button type="button" class="a-chip" data-filter="refunded">Refunded</button>
+    </div>
+
+    <ul class="a-orders" data-order-list></ul>
+    <p class="a-muted a-small a-orders-note">Orders appear here as soon as a customer starts checkout. Only orders Stripe has confirmed as <strong>Paid</strong> reduce stock and can be moved through New → Processing → Dispatched → Completed.</p>
   </section>
 
   <!-- Homepage video -->
