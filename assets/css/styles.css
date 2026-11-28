@@ -1003,6 +1003,15 @@ nav a[aria-current="page"] {
   background: rgba(122, 62, 48, .12);
 }
 
+.form-status.notice {
+  display: block;
+  margin-bottom: 24px;
+  border-color: #5a4630;
+  color: var(--muted);
+  background: #161512;
+}
+.form-status.notice[hidden] { display: none; }
+
 .form-success {
   display: none;
   border: 1px solid #5a4630;

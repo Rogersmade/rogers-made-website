@@ -42,15 +42,8 @@
 
 <section class="section">
   <div class="checkout-layout" data-checkout-layout>
-    <form class="checkout-form" name="order-request" method="POST" action="/thank-you" data-netlify="true" netlify-honeypot="bot-field" data-checkout-form novalidate>
-      <input type="hidden" name="form-name" value="order-request">
-      <input type="hidden" name="subject" value="New Rogers Made order request (not paid)">
-      <textarea class="hidden-field" name="order" tabindex="-1" aria-hidden="true"></textarea>
-      <input type="hidden" name="order-reference">
-      <input type="hidden" name="subtotal">
-      <input type="hidden" name="delivery">
-      <input type="hidden" name="total">
-      <input type="hidden" name="payment-status" value="NOT PAID: online payment is not connected yet">
+    <form class="checkout-form" data-checkout-form novalidate>
+      <div class="form-status notice" role="status" data-checkout-cancelled hidden>Payment was cancelled and nothing was charged. Your basket is saved, so you can try again whenever you're ready.</div>
       <p class="hidden-field"><label>Leave this empty <input name="bot-field" tabindex="-1" autocomplete="off"></label></p>
 
       <fieldset class="checkout-block">
@@ -112,22 +105,21 @@
 
       <fieldset class="checkout-block">
         <legend><span class="checkout-step">03</span>Payment</legend>
-        <!-- Card payment (Stripe) will be added here later. -->
-        <div class="payment-placeholder" id="payment-element" data-payment-placeholder>
+        <div class="payment-placeholder" id="payment-element">
           <div class="payment-placeholder-head">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="1.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>
             <strong>Secure card payment</strong>
-            <span class="payment-pill">Coming soon</span>
+            <span class="payment-pill">Test mode</span>
           </div>
-          <p>Online card payment isn't available yet, so <strong>no payment is taken on this website</strong>.</p>
-          <p>Send your order request below and I'll email you to confirm the details, the personalisation and how to pay. Nothing is made or sent until your order is confirmed and paid.</p>
+          <p>When you continue, you'll be taken to Stripe's secure payment page to pay by card. Your card details are handled by Stripe and never reach this website.</p>
+          <p><strong>Payments are in test mode, so no real money is taken.</strong> To try it, use card number 4242 4242 4242 4242, any future expiry date and any 3-digit security code.</p>
         </div>
       </fieldset>
 
       <div class="form-status" role="alert" data-form-status></div>
       <div class="checkout-submit">
-        <button class="button" type="submit">Send order request</button>
-        <p class="form-note">By sending this request you're asking to order these items. It isn't a payment and you won't be charged.</p>
+        <button class="button" type="submit">Continue to secure payment</button>
+        <p class="form-note">You'll review and pay on Stripe's secure checkout page. Your order is confirmed once payment succeeds.</p>
       </div>
     </form>
 
@@ -138,10 +130,10 @@
 
   <div class="order-success" data-order-success tabindex="-1" hidden>
     <span class="tick" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
-    <div class="eyebrow">Order request sent</div>
-    <h2>Thank you, <span data-order-name></span>.</h2>
-    <p>Your order request <strong data-order-ref></strong> for <strong data-order-total></strong> has been sent to Rogers Made.</p>
-    <p class="order-not-paid"><strong>This order has not been paid.</strong> No payment has been taken. I'll email you at <strong data-order-email></strong> to confirm the details and arrange payment before anything is made or sent.</p>
+    <div class="eyebrow">Payment received</div>
+    <h2>Thank you for your order.</h2>
+    <p>Your payment for order <strong data-order-ref></strong> was successful and your order has been sent to the Rogers Made workshop.</p>
+    <p>I'll be in touch by email about the details, any personalisation and delivery. Please keep your order reference in case you need to contact me.</p>
     <a class="button" href="/shop">Back to the shop</a>
   </div>
 
