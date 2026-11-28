@@ -1,0 +1,243 @@
+// Private admin API. Every request must carry a valid Netlify Identity
+// login token for a user with the "admin" role, otherwise it is refused.
+import type { Config, Context } from "@netlify/functions";
+import { purgeCache } from "@netlify/cache";
+import { eq, sql } from "drizzle-orm";
+import { db } from "../../db/index.js";
+import { products, siteSettings } from "../../db/schema.js";
+import {
+  CATEGORIES, DEFAULT_VIDEO, PHOTO_MAX, PHOTO_TYPES, VIDEO_CHUNK, VIDEO_MAX,
+  getVideoSettings, json, listProducts, photoStore, toPublic, videoStore,
+} from "../lib/shared.js";
+
+type Admin = { id: string; email: string };
+
+// Checks the login token with Netlify Identity and requires the admin role
+async function authorise(req: Request): Promise<Admin | Response> {
+  const auth = req.headers.get("authorization") || "";
+  if (!/^Bearer [\w.-]+$/.test(auth)) return json({ error: "Please log in." }, 401);
+  const origin = new URL(req.url).origin;
+  let res: Response;
+  try {
+    res = await fetch(`${origin}/.netlify/identity/user`, { headers: { Authorization: auth } });
+  } catch {
+    return json({ error: "Login service unavailable. Please try again." }, 503);
+  }
+  if (!res.ok) return json({ error: "Your login has expired. Please log in again." }, 401);
+  const user = await res.json();
+  const roles: string[] = user?.app_metadata?.roles || [];
+  if (!roles.includes("admin")) return json({ error: "This account does not have admin access." }, 403);
+  return { id: user.id, email: user.email };
+}
+
+// Only delete stored files from the live site, so test previews can't remove live photos
+const canDeleteFiles = (context: Context) => context.deploy?.context === "production";
+
+async function refreshShop() {
+  try { await purgeCache({ tags: ["shop"] }); } catch (err) { console.error("cache purge failed", err); }
+}
+
+/* ---------- Product validation ---------- */
+
+const str = (v: unknown, max: number) => String(v ?? "").trim().slice(0, max);
+const strList = (v: unknown, maxItems: number, maxLen: number) =>
+  (Array.isArray(v) ? v : []).map((s) => str(s, maxLen)).filter(Boolean).slice(0, maxItems);
+const money = (v: unknown) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 && n <= 100000 ? Math.round(n * 100) : null;
+};
+
+function cleanImages(v: unknown) {
+  const list = (Array.isArray(v) ? v : []).slice(0, 5).map((im) => {
+    const src = typeof im === "string" ? im : str((im as { src?: string })?.src, 300);
+    const fit = typeof im === "object" && (im as { fit?: string })?.fit === "contain";
+    return { src, fit };
+  });
+  if (list.some((im) => !/^\/(assets\/images\/products\/[\w.-]+|uploads\/[a-z0-9-]+\.(jpg|png|webp))$/.test(im.src))) return null;
+  return list.map((im) => (im.fit ? { src: im.src, fit: "contain" } : im.src));
+}
+
+function parseProduct(body: Record<string, unknown>) {
+  const name = str(body.name, 150);
+  if (!name) return { error: "Please enter a product name." };
+  const category = str(body.category, 40);
+  if (!CATEGORIES.some((c) => c.id === category)) return { error: "Please choose a category." };
+  const pricePence = money(body.price);
+  if (pricePence === null) return { error: "Please enter a valid price." };
+  const deliveryPence = money(body.delivery ?? 0);
+  if (deliveryPence === null) return { error: "Please enter a valid delivery cost." };
+  const stock = Number(body.stock);
+  if (!Number.isInteger(stock) || stock < 0 || stock > 99999) return { error: "Stock must be a whole number (0 or more)." };
+  const images = cleanImages(body.images);
+  if (!images) return { error: "One of the photos is not valid. Please remove it and try again." };
+  const details = (Array.isArray(body.details) ? body.details : [])
+    .map((d) => [str(Array.isArray(d) ? d[0] : "", 60), str(Array.isArray(d) ? d[1] : "", 300)] as [string, string])
+    .filter((d) => d[0] && d[1])
+    .slice(0, 20);
+  return {
+    data: {
+      name, category, pricePence, deliveryPence, stock, images, details,
+      deliveryNote: str(body.deliveryNote, 200),
+      personalisation: str(body.personalisation, 600),
+      summary: str(body.summary, 300),
+      description: strList(body.description, 20, 3000),
+      features: strList(body.features, 20, 300),
+      featuresTitle: str(body.featuresTitle, 60),
+      badge: str(body.badge, 40),
+    },
+  };
+}
+
+const slugify = (s: string) =>
+  s.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "product";
+
+const uploadKeys = (images: unknown[]) =>
+  images.map((im) => (typeof im === "string" ? im : (im as { src: string }).src))
+    .filter((s) => s.startsWith("/uploads/")).map((s) => s.slice("/uploads/".length));
+
+/* ---------- Handler ---------- */
+
+export default async (req: Request, context: Context) => {
+  const admin = await authorise(req);
+  if (admin instanceof Response) return admin;
+
+  const path = new URL(req.url).pathname.replace(/^\/api\/admin\/?/, "").replace(/\/$/, "");
+  const method = req.method;
+
+  try {
+    if (path === "me" && method === "GET") return json({ email: admin.email });
+
+    /* Products */
+    if (path === "products" && method === "GET") {
+      const rows = await listProducts();
+      return json({ categories: CATEGORIES, products: rows.map(toPublic) });
+    }
+
+    if (path === "products" && method === "POST") {
+      const parsed = parseProduct(await req.json());
+      if ("error" in parsed) return json({ error: parsed.error }, 400);
+      const base = slugify(parsed.data.name);
+      const taken = new Set((await db.select({ id: products.id }).from(products)).map((r) => r.id));
+      let id = base;
+      for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
+      const [{ max }] = await db.select({ max: sql<number>`coalesce(max(${products.sortOrder}), 0)` }).from(products);
+      const [row] = await db.insert(products).values({ id, ...parsed.data, sortOrder: Number(max) + 10 }).returning();
+      await refreshShop();
+      return json({ product: toPublic(row) }, 201);
+    }
+
+    const productMatch = /^products\/([a-z0-9-]+)$/.exec(path);
+    if (productMatch && (method === "PUT" || method === "DELETE")) {
+      const id = productMatch[1];
+      const [existing] = await db.select().from(products).where(eq(products.id, id));
+      if (!existing) return json({ error: "Product not found." }, 404);
+
+      if (method === "DELETE") {
+        await db.delete(products).where(eq(products.id, id));
+        if (canDeleteFiles(context)) await Promise.all(uploadKeys(existing.images).map((k) => photoStore().delete(k)));
+        await refreshShop();
+        return json({ ok: true });
+      }
+
+      const parsed = parseProduct(await req.json());
+      if ("error" in parsed) return json({ error: parsed.error }, 400);
+      const [row] = await db.update(products).set({ ...parsed.data, updatedAt: new Date() }).where(eq(products.id, id)).returning();
+      // Remove photos that were taken off this product
+      const kept = new Set(uploadKeys(row.images));
+      if (canDeleteFiles(context)) {
+        await Promise.all(uploadKeys(existing.images).filter((k) => !kept.has(k)).map((k) => photoStore().delete(k)));
+      }
+      await refreshShop();
+      return json({ product: toPublic(row) });
+    }
+
+    /* Photo upload (already resized in the browser) */
+    if (path === "photos" && method === "POST") {
+      const type = (req.headers.get("content-type") || "").split(";")[0];
+      const ext = PHOTO_TYPES[type];
+      if (!ext) return json({ error: "Photos must be JPEG, PNG or WebP." }, 400);
+      const buf = await req.arrayBuffer();
+      if (!buf.byteLength || buf.byteLength > PHOTO_MAX) return json({ error: "That photo is too large." }, 400);
+      const key = `${crypto.randomUUID()}.${ext}`;
+      await photoStore().set(key, buf, { metadata: { contentType: type } });
+      return json({ src: `/uploads/${key}` }, 201);
+    }
+
+    /* Homepage video */
+    if (path === "video" && method === "GET") return json({ video: await getVideoSettings() });
+
+    if (path === "video" && method === "PUT") {
+      const body = await req.json();
+      const current = await getVideoSettings();
+      let next = { ...current };
+      if (typeof body.enabled === "boolean") next.enabled = body.enabled;
+      if (body.restoreOriginal === true) {
+        if (current.uploadId && canDeleteFiles(context)) await deleteVideo(current.uploadId);
+        if (current.poster?.startsWith("/uploads/") && canDeleteFiles(context)) {
+          await photoStore().delete(current.poster.slice("/uploads/".length));
+        }
+        next = { ...DEFAULT_VIDEO, enabled: next.enabled };
+      }
+      await saveVideoSettings(next);
+      return json({ video: next });
+    }
+
+    const chunkMatch = /^video\/upload\/([a-z0-9-]{10,60})\/(\d{1,2})$/.exec(path);
+    if (chunkMatch && method === "PUT") {
+      const [, uploadId, idx] = chunkMatch;
+      if (Number(idx) * VIDEO_CHUNK >= VIDEO_MAX) return json({ error: "The video is too large." }, 400);
+      const buf = await req.arrayBuffer();
+      if (!buf.byteLength || buf.byteLength > VIDEO_CHUNK) return json({ error: "Upload part has the wrong size." }, 400);
+      await videoStore().set(`${uploadId}/${Number(idx)}`, buf);
+      return json({ ok: true });
+    }
+
+    if (path === "video/publish" && method === "POST") {
+      const body = await req.json();
+      const uploadId = str(body.uploadId, 60);
+      const size = Number(body.size);
+      if (!/^[a-z0-9-]{10,60}$/.test(uploadId) || !Number.isInteger(size) || size <= 0 || size > VIDEO_MAX) {
+        return json({ error: "Upload details are not valid." }, 400);
+      }
+      const chunks = Math.ceil(size / VIDEO_CHUNK);
+      const store = videoStore();
+      for (let i = 0; i < chunks; i++) {
+        const meta = await store.getMetadata(`${uploadId}/${i}`);
+        if (!meta) return json({ error: "Part of the video didn't upload. Please try again." }, 400);
+      }
+      const poster = typeof body.poster === "string" && /^\/uploads\/[a-z0-9-]+\.(jpg|webp)$/.test(body.poster) ? body.poster : DEFAULT_VIDEO.poster;
+      await store.setJSON(`${uploadId}/manifest`, { size, chunkSize: VIDEO_CHUNK, chunks, type: "video/mp4" });
+      const current = await getVideoSettings();
+      const next = {
+        enabled: current.enabled, custom: true, uploadId, size,
+        src: `/media/video/${uploadId}.mp4`, poster, updatedAt: new Date().toISOString(),
+      };
+      await saveVideoSettings(next);
+      if (current.uploadId && current.uploadId !== uploadId && canDeleteFiles(context)) await deleteVideo(current.uploadId);
+      if (current.poster?.startsWith("/uploads/") && current.poster !== poster && canDeleteFiles(context)) {
+        await photoStore().delete(current.poster.slice("/uploads/".length));
+      }
+      return json({ video: next });
+    }
+
+    return json({ error: "Not found" }, 404);
+  } catch (err) {
+    console.error("admin-api error", err);
+    return json({ error: "Something went wrong. Please try again." }, 500);
+  }
+};
+
+async function saveVideoSettings(value: object) {
+  await db.insert(siteSettings).values({ key: "homepage_video", value })
+    .onConflictDoUpdate({ target: siteSettings.key, set: { value, updatedAt: new Date() } });
+  await refreshShop();
+}
+
+async function deleteVideo(uploadId: string) {
+  const store = videoStore();
+  const { blobs } = await store.list({ prefix: `${uploadId}/` });
+  await Promise.all(blobs.map((b) => store.delete(b.key)));
+}
+
+export const config: Config = { path: "/api/admin/*" };

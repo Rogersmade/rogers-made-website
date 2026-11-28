@@ -1,0 +1,714 @@
+/* =========================================================
+   Rogers Made — admin dashboard
+   Login uses Netlify Identity. No passwords or keys are stored
+   in this file: every change is checked on the server, which
+   only accepts logged-in users with the "admin" role.
+   ========================================================= */
+(function () {
+  "use strict";
+
+  var IDENTITY = "/.netlify/identity";
+  var SESSION_KEY = "rm_admin_session";
+  var MAX_PHOTOS = 5;
+  var PHOTO_LONG_EDGE = 2000;
+  var VIDEO_CHUNK = 3 * 1024 * 1024;
+  var VIDEO_MAX = 20 * 1024 * 1024;
+  var VIDEO_WARN = 10 * 1024 * 1024;
+
+  var $ = function (sel, root) { return (root || document).querySelector(sel); };
+  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+
+  var state = { categories: [], products: [], editing: null, photos: [], video: null, pendingToken: null, passwordMode: null };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function money(n) { return "£" + Number(n || 0).toFixed(2).replace(/\.00$/, ""); }
+  function mb(bytes) { return (bytes / 1024 / 1024).toFixed(1) + " MB"; }
+  function thumb(src, w) { return src && src.charAt(0) === "/" && location.protocol.indexOf("http") === 0 ? "/.netlify/images?url=" + encodeURIComponent(src) + "&w=" + w + "&q=70" : src; }
+
+  /* ---------- Views & messages ---------- */
+
+  function show(view) {
+    $$("[data-view]").forEach(function (el) { el.hidden = el.getAttribute("data-view") !== view; });
+    var signedIn = ["products", "editor", "video"].indexOf(view) !== -1;
+    $$("[data-when=in]").forEach(function (el) { el.hidden = !signedIn; });
+    $$(".a-tab").forEach(function (t) {
+      var tab = t.getAttribute("data-tab");
+      t.classList.toggle("is-active", tab === view || (tab === "products" && view === "editor"));
+    });
+    window.scrollTo(0, 0);
+  }
+
+  var toastTimer;
+  function toast(msg, isError) {
+    var el = $(".a-toast");
+    el.textContent = msg;
+    el.classList.toggle("is-error", !!isError);
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.hidden = true; }, isError ? 6000 : 3500);
+  }
+
+  function setError(root, msg) {
+    var el = $("[data-error]", root) || root;
+    el.textContent = msg || "";
+    el.hidden = !msg;
+  }
+
+  function busy(btn, on, label) {
+    if (!btn) return;
+    if (on) { btn.dataset.label = btn.textContent; btn.textContent = label || "Saving…"; btn.disabled = true; }
+    else { btn.textContent = btn.dataset.label || btn.textContent; btn.disabled = false; }
+  }
+
+  /* ---------- Login session (Netlify Identity) ---------- */
+
+  function loadSession() {
+    try { return JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { return null; }
+  }
+  function saveSession(t) {
+    var s = { access_token: t.access_token, refresh_token: t.refresh_token, expires_at: Date.now() + (t.expires_in || 3600) * 1000 };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+    return s;
+  }
+  function clearSession() { localStorage.removeItem(SESSION_KEY); }
+
+  function identity(path, opts) {
+    opts = opts || {};
+    return fetch(IDENTITY + path, opts).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (!res.ok) {
+          var err = new Error(body.error_description || body.msg || body.error || "Request failed");
+          err.status = res.status;
+          throw err;
+        }
+        return body;
+      });
+    });
+  }
+
+  function tokenRequest(params) {
+    return identity("/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams(params).toString()
+    }).then(saveSession);
+  }
+
+  var refreshing = null;
+  function accessToken() {
+    var s = loadSession();
+    if (!s) return Promise.reject(Object.assign(new Error("Please log in."), { status: 401 }));
+    if (s.expires_at - Date.now() > 60000) return Promise.resolve(s.access_token);
+    if (!refreshing) {
+      refreshing = tokenRequest({ grant_type: "refresh_token", refresh_token: s.refresh_token })
+        .then(function (n) { return n.access_token; })
+        .catch(function (e) { clearSession(); e.status = 401; throw e; })
+        .then(function (t) { refreshing = null; return t; }, function (e) { refreshing = null; throw e; });
+    }
+    return refreshing;
+  }
+
+  // Calls the private admin API with the login token
+  function api(path, opts) {
+    opts = opts || {};
+    return accessToken().then(function (token) {
+      var headers = Object.assign({ Authorization: "Bearer " + token }, opts.headers || {});
+      if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(opts.json); }
+      return fetch("/api/admin/" + path, { method: opts.method || "GET", headers: headers, body: opts.body });
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (!res.ok) {
+          var err = new Error(body.error || "Something went wrong. Please try again.");
+          err.status = res.status;
+          throw err;
+        }
+        return body;
+      });
+    }).catch(function (err) {
+      if (err.status === 401 || err.status === 403) {
+        clearSession();
+        show("login");
+        setError($("[data-form=login]"), err.message);
+      }
+      throw err;
+    });
+  }
+
+  function enterDashboard() {
+    show("loading");
+    return api("me").then(function () {
+      return loadProducts();
+    }).then(function () {
+      show("products");
+    }).catch(function (err) {
+      if (err.status !== 401 && err.status !== 403) { show("login"); setError($("[data-form=login]"), err.message); }
+    });
+  }
+
+  function initAuth() {
+    var loginForm = $("[data-form=login]");
+    loginForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      setError(loginForm, "");
+      var email = loginForm.email.value.trim();
+      var password = loginForm.password.value;
+      if (!email || !password) { setError(loginForm, "Please enter your email and password."); return; }
+      var btn = $("button[type=submit]", loginForm);
+      busy(btn, true, "Logging in…");
+      tokenRequest({ grant_type: "password", username: email, password: password })
+        .then(function () { loginForm.reset(); return enterDashboard(); })
+        .catch(function (err) {
+          if (err.status === 400 || err.status === 401) setError(loginForm, "Incorrect email or password.");
+          else if (err.status === 404) setError(loginForm, "Login isn't switched on for this site yet.");
+          else if (err.status === 429) setError(loginForm, "Too many attempts. Please wait a few minutes.");
+          else if (!err.status || err.status >= 500 || err.message === "Request failed") setError(loginForm, "Couldn't log in just now. Please try again.");
+          else setError(loginForm, err.message);
+        })
+        .then(function () { busy(btn, false); });
+    });
+
+    var forgotForm = $("[data-form=forgot]");
+    forgotForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var email = forgotForm.email.value.trim();
+      if (!email) { setError(forgotForm, "Please enter your email."); return; }
+      var btn = $("button[type=submit]", forgotForm);
+      busy(btn, true, "Sending…");
+      identity("/recover", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: email }) })
+        .catch(function () { /* same message either way */ })
+        .then(function () {
+          busy(btn, false);
+          show("login");
+          toast("If that email has an admin account, a reset link is on its way.");
+        });
+    });
+
+    var pwForm = $("[data-form=password]");
+    pwForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      setError(pwForm, "");
+      var pw = pwForm.password.value;
+      if (pw.length < 10) { setError(pwForm, "Please use at least 10 characters."); return; }
+      if (pw !== pwForm.confirm.value) { setError(pwForm, "The two passwords don't match."); return; }
+      var btn = $("button[type=submit]", pwForm);
+      busy(btn, true);
+      var done;
+      if (state.passwordMode === "invite") {
+        done = identity("/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "signup", token: state.pendingToken, password: pw }) }).then(saveSession);
+      } else {
+        done = accessToken().then(function (t) {
+          return identity("/user", { method: "PUT", headers: { "Content-Type": "application/json", Authorization: "Bearer " + t }, body: JSON.stringify({ password: pw }) });
+        });
+      }
+      done.then(function () {
+        pwForm.reset();
+        toast("Password saved.");
+        return enterDashboard();
+      }).catch(function (err) {
+        setError(pwForm, err.status === 422 ? "That password isn't allowed. Try a longer one." : "This link has expired. Ask for a new one from the login page.");
+      }).then(function () { busy(btn, false); });
+    });
+
+    $$("[data-show]").forEach(function (b) {
+      b.addEventListener("click", function () { show(b.getAttribute("data-show")); });
+    });
+
+    $("[data-logout]").addEventListener("click", function () {
+      var s = loadSession();
+      clearSession();
+      if (s) fetch(IDENTITY + "/logout", { method: "POST", headers: { Authorization: "Bearer " + s.access_token } }).catch(function () {});
+      show("login");
+    });
+  }
+
+  // Links from invite / password reset emails
+  function handleEmailLink() {
+    var params = new URLSearchParams(location.hash.slice(1));
+    var invite = params.get("invite_token");
+    var recovery = params.get("recovery_token");
+    var confirm = params.get("confirmation_token");
+    if (!invite && !recovery && !confirm) return false;
+    history.replaceState(null, "", location.pathname);
+
+    if (invite) {
+      state.pendingToken = invite;
+      state.passwordMode = "invite";
+      show("password");
+      return true;
+    }
+    show("loading");
+    identity("/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: recovery ? "recovery" : "signup", token: recovery || confirm }) })
+      .then(saveSession)
+      .then(function () {
+        if (recovery) { state.passwordMode = "recovery"; show("password"); }
+        else enterDashboard();
+      })
+      .catch(function () {
+        show("login");
+        setError($("[data-form=login]"), "That link has expired or was already used.");
+      });
+    return true;
+  }
+
+  /* ---------- Products ---------- */
+
+  function loadProducts() {
+    return api("products").then(function (data) {
+      state.categories = data.categories || [];
+      state.products = data.products || [];
+      renderProducts();
+    });
+  }
+
+  function categoryName(id) {
+    for (var i = 0; i < state.categories.length; i++) if (state.categories[i].id === id) return state.categories[i].name;
+    return id;
+  }
+
+  function imgSrc(im) { return typeof im === "string" ? im : (im && im.src) || ""; }
+
+  function renderProducts() {
+    var list = $("[data-product-list]");
+    var n = state.products.length;
+    $("[data-product-count]").textContent = n + (n === 1 ? " product" : " products") + " in the shop";
+    if (!n) { list.innerHTML = '<li class="a-empty">No products yet. Press “Add product” to create one.</li>'; return; }
+    list.innerHTML = state.products.map(function (p) {
+      var first = imgSrc((p.images || [])[0]);
+      var out = !p.stock;
+      return '<li class="a-item">' +
+        (first ? '<img class="a-thumb" src="' + esc(thumb(first, 140)) + '" alt="" loading="lazy">' : '<span class="a-thumb"></span>') +
+        '<div><div class="a-item-name">' + esc(p.name) + '</div>' +
+        '<div class="a-item-meta">' + esc(categoryName(p.category)) + ' · ' + money(p.price) + ' · delivery ' + (p.delivery ? money(p.delivery) : "free") + '</div></div>' +
+        '<span class="a-stock' + (out ? " is-out" : "") + '">' + (out ? "Sold out" : p.stock + " in stock") + '</span>' +
+        '<button type="button" class="a-btn a-btn-ghost" data-edit="' + esc(p.id) + '">Edit</button>' +
+        '</li>';
+    }).join("");
+  }
+
+  function openEditor(p) {
+    var form = $("[data-form=product]");
+    state.editing = p || null;
+    form.reset();
+    setError(form, "");
+    $("[data-editor-title]").textContent = p ? "Edit product" : "New product";
+    $("[data-delete]").hidden = !p;
+    form.category.innerHTML = '<option value="">Choose…</option>' + state.categories.map(function (c) {
+      return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>';
+    }).join("");
+
+    p = p || { price: "", delivery: 3.95, stock: 1, description: [], features: [], details: [], images: [] };
+    form.name.value = p.name || "";
+    form.category.value = p.category || "";
+    form.price.value = p.price === "" ? "" : Number(p.price);
+    form.delivery.value = Number(p.delivery || 0);
+    form.stock.value = p.stock == null ? 0 : p.stock;
+    form.deliveryNote.value = p.deliveryNote || "";
+    form.badge.value = p.badge || "";
+    form.summary.value = p.summary || "";
+    form.description.value = (p.description || []).join("\n\n");
+    form.features.value = (p.features || []).join("\n");
+    form.details.value = (p.details || []).map(function (d) { return d[0] + ": " + d[1]; }).join("\n");
+    form.hasPersonalisation.checked = !!p.personalisation;
+    form.personalisation.value = p.personalisation || "";
+    form.dataset.featuresTitle = p.featuresTitle || "";
+    syncPersonalisation();
+
+    state.photos = (p.images || []).map(function (im) {
+      return { src: imgSrc(im), fit: typeof im === "object" && im.fit === "contain" };
+    });
+    renderPhotos();
+    show("editor");
+    if (!state.editing) form.name.focus();
+  }
+
+  function syncPersonalisation() {
+    var form = $("[data-form=product]");
+    $("[data-personal-hint]").hidden = !form.hasPersonalisation.checked;
+  }
+
+  function renderPhotos() {
+    var ul = $("[data-photos]");
+    var n = state.photos.length;
+    $("[data-photo-count]").textContent = n + " of " + MAX_PHOTOS;
+    $("[data-add-photo]").hidden = n >= MAX_PHOTOS;
+    ul.innerHTML = state.photos.map(function (ph, i) {
+      var src = ph.preview || thumb(ph.src, 320);
+      return '<li class="a-photo">' +
+        (i === 0 ? '<span class="a-photo-main">Main photo</span>' : "") +
+        '<img src="' + esc(src) + '" alt="Photo ' + (i + 1) + '"' + (ph.fit ? ' class="is-contain"' : "") + '>' +
+        '<div class="a-photo-tools">' +
+          '<button type="button" data-photo-move="-1" data-i="' + i + '" aria-label="Move earlier"' + (i === 0 ? " disabled" : "") + '>&larr;</button>' +
+          '<button type="button" data-photo-move="1" data-i="' + i + '" aria-label="Move later"' + (i === n - 1 ? " disabled" : "") + '>&rarr;</button>' +
+          '<button type="button" data-photo-remove data-i="' + i + '">Remove</button>' +
+          '<label class="a-photo-fit"><input type="checkbox" data-photo-fit data-i="' + i + '"' + (ph.fit ? " checked" : "") + '> Show whole photo (no cropping)</label>' +
+        '</div></li>';
+    }).join("");
+  }
+
+  // Resize in the browser so uploads are quick and storage stays small
+  function resizePhoto(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var scale = Math.min(1, PHOTO_LONG_EDGE / Math.max(img.naturalWidth, img.naturalHeight));
+        var canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.naturalWidth * scale);
+        canvas.height = Math.round(img.naturalHeight * scale);
+        var ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        canvas.toBlob(function (blob) { blob ? resolve(blob) : reject(new Error("resize failed")); }, "image/jpeg", 0.85);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("unreadable")); };
+      img.src = url;
+    });
+  }
+
+  function addPhotos(files) {
+    var room = MAX_PHOTOS - state.photos.length;
+    var list = Array.prototype.slice.call(files, 0, room);
+    if (files.length > room) toast("Only " + MAX_PHOTOS + " photos per product. Extra photos were skipped.", true);
+    return Promise.all(list.map(function (f) {
+      return resizePhoto(f).then(function (blob) {
+        state.photos.push({ blob: blob, preview: URL.createObjectURL(blob), fit: false });
+      }).catch(function () {
+        toast("“" + f.name + "” couldn't be read. Please use a JPEG or PNG photo.", true);
+      });
+    })).then(renderPhotos);
+  }
+
+  function uploadPendingPhotos() {
+    return state.photos.reduce(function (chain, ph) {
+      return chain.then(function () {
+        if (!ph.blob) return;
+        return api("photos", { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: ph.blob }).then(function (r) {
+          ph.src = r.src;
+          delete ph.blob;
+        });
+      });
+    }, Promise.resolve());
+  }
+
+  function lines(v) { return v.split("\n").map(function (s) { return s.trim(); }).filter(Boolean); }
+
+  function readProductForm(form) {
+    return {
+      name: form.name.value.trim(),
+      category: form.category.value,
+      price: form.price.value,
+      delivery: form.delivery.value || 0,
+      stock: Number(form.stock.value),
+      deliveryNote: form.deliveryNote.value.trim(),
+      badge: form.badge.value.trim(),
+      summary: form.summary.value.trim(),
+      description: form.description.value.split(/\n\s*\n/).map(function (s) { return s.trim(); }).filter(Boolean),
+      features: lines(form.features.value),
+      featuresTitle: form.dataset.featuresTitle || "",
+      details: lines(form.details.value).map(function (l) {
+        var i = l.indexOf(":");
+        return i > 0 ? [l.slice(0, i).trim(), l.slice(i + 1).trim()] : ["Detail", l];
+      }),
+      personalisation: form.hasPersonalisation.checked ? (form.personalisation.value.trim() || "Tell me how you'd like this personalised.") : "",
+      images: state.photos.map(function (ph) { return ph.fit ? { src: ph.src, fit: "contain" } : ph.src; })
+    };
+  }
+
+  function initProducts() {
+    var form = $("[data-form=product]");
+
+    $("[data-new-product]").addEventListener("click", function () { openEditor(null); });
+    $("[data-product-list]").addEventListener("click", function (e) {
+      var b = e.target.closest("[data-edit]");
+      if (!b) return;
+      var id = b.getAttribute("data-edit");
+      openEditor(state.products.filter(function (p) { return p.id === id; })[0]);
+    });
+    $$("[data-back]").forEach(function (b) { b.addEventListener("click", function () { show("products"); }); });
+    form.hasPersonalisation.addEventListener("change", syncPersonalisation);
+
+    $("[data-add-photo] input").addEventListener("change", function (e) {
+      var input = e.target;
+      addPhotos(input.files).then(function () { input.value = ""; });
+    });
+    $("[data-photos]").addEventListener("click", function (e) {
+      var b = e.target.closest("button[data-i]");
+      if (!b) return;
+      var i = Number(b.getAttribute("data-i"));
+      if (b.hasAttribute("data-photo-remove")) state.photos.splice(i, 1);
+      else {
+        var j = i + Number(b.getAttribute("data-photo-move"));
+        var tmp = state.photos[i]; state.photos[i] = state.photos[j]; state.photos[j] = tmp;
+      }
+      renderPhotos();
+    });
+    $("[data-photos]").addEventListener("change", function (e) {
+      if (!e.target.hasAttribute("data-photo-fit")) return;
+      state.photos[Number(e.target.getAttribute("data-i"))].fit = e.target.checked;
+      renderPhotos();
+    });
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      setError(form, "");
+      var data = readProductForm(form);
+      if (!data.name) return setError(form, "Please enter a product name.");
+      if (!data.category) return setError(form, "Please choose a category.");
+      if (data.price === "" || Number(data.price) < 0) return setError(form, "Please enter a price.");
+      if (!Number.isInteger(data.stock) || data.stock < 0) return setError(form, "Stock must be a whole number (0 or more).");
+      if (!state.photos.length) return setError(form, "Please add at least one photo.");
+
+      var btn = $("button[type=submit]", form);
+      busy(btn, true, state.photos.some(function (p) { return p.blob; }) ? "Uploading photos…" : "Saving…");
+      uploadPendingPhotos().then(function () {
+        btn.textContent = "Saving…";
+        data.images = readProductForm(form).images;
+        return state.editing
+          ? api("products/" + encodeURIComponent(state.editing.id), { method: "PUT", json: data })
+          : api("products", { method: "POST", json: data });
+      }).then(function () {
+        return loadProducts();
+      }).then(function () {
+        show("products");
+        toast("Saved. The website is updated.");
+      }).catch(function (err) {
+        setError(form, err.message);
+      }).then(function () { busy(btn, false); });
+    });
+
+    $("[data-delete]").addEventListener("click", function () {
+      var p = state.editing;
+      if (!p || !confirm("Delete “" + p.name + "”? This removes it from the shop and can't be undone.")) return;
+      var btn = $("[data-delete]");
+      busy(btn, true, "Deleting…");
+      api("products/" + encodeURIComponent(p.id), { method: "DELETE" })
+        .then(loadProducts)
+        .then(function () { show("products"); toast("Product deleted."); })
+        .catch(function (err) { setError(form, err.message); })
+        .then(function () { busy(btn, false); });
+    });
+  }
+
+  /* ---------- Homepage video ---------- */
+
+  var preview = { file: null, url: null, poster: null };
+
+  function loadVideo() {
+    return api("video").then(function (r) { state.video = r.video; renderVideo(); });
+  }
+
+  function renderVideo() {
+    var v = state.video;
+    $("[data-video-enabled]").checked = !!v.enabled;
+    $("[data-video-state]").textContent = v.enabled ? "The video is showing on the homepage." : "The video banner is hidden. The homepage starts with the main hero.";
+    var cur = $("[data-current-video]");
+    cur.removeAttribute("src");
+    cur.load();
+    cur.poster = v.poster;
+    cur.controls = false;
+    $("[data-play-current]").hidden = false;
+    $("[data-current-info]").textContent = v.custom
+      ? "Your uploaded video" + (v.size ? " (" + mb(v.size) + ")" : "") + (v.updatedAt ? ", published " + new Date(v.updatedAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }) : "") + "."
+      : "The original workshop video.";
+    $("[data-restore]").hidden = !v.custom;
+  }
+
+  function resetPreview() {
+    if (preview.url) URL.revokeObjectURL(preview.url);
+    preview = { file: null, url: null, poster: null };
+    var pv = $("[data-preview-video]");
+    pv.removeAttribute("src");
+    pv.load();
+    $("[data-preview]").hidden = true;
+    $("[data-video-file]").value = "";
+    $("[data-progress]").hidden = true;
+    setError($("[data-video-error]"), "");
+  }
+
+  // Grab a still frame to use as the poster while the video loads
+  function capturePoster(video) {
+    return new Promise(function (resolve) {
+      try {
+        var w = Math.min(1280, video.videoWidth || 1280);
+        var h = Math.round(w * (video.videoHeight / video.videoWidth)) || 550;
+        var canvas = document.createElement("canvas");
+        canvas.width = w; canvas.height = h;
+        canvas.getContext("2d").drawImage(video, 0, 0, w, h);
+        canvas.toBlob(function (b) { resolve(b); }, "image/jpeg", 0.8);
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  function chooseVideo(file) {
+    resetPreview();
+    if (!file) return;
+    var err = $("[data-video-error]");
+    $("[data-preview]").hidden = false;
+    if (!/\.mp4$/i.test(file.name) && file.type !== "video/mp4") {
+      $("[data-preview-info]").textContent = "";
+      $("[data-publish]").disabled = true;
+      return setError(err, "Please choose an MP4 video file.");
+    }
+    if (file.size > VIDEO_MAX) {
+      $("[data-preview-info]").textContent = "";
+      $("[data-publish]").disabled = true;
+      return setError(err, "This video is " + mb(file.size) + ". The limit is 20 MB, so please compress it first (see the tip above).");
+    }
+    $("[data-publish]").disabled = false;
+    preview.file = file;
+    preview.url = URL.createObjectURL(file);
+    var pv = $("[data-preview-video]");
+    pv.muted = true;
+    $("[data-preview-sound]").textContent = "Sound off";
+    pv.src = preview.url;
+    pv.play().catch(function () {});
+    pv.addEventListener("loadeddata", function grab() {
+      pv.removeEventListener("loadeddata", grab);
+      capturePoster(pv).then(function (b) { preview.poster = b; });
+      var secs = Math.round(pv.duration || 0);
+      $("[data-preview-info]").textContent = file.name + " · " + mb(file.size) + (secs ? " · " + secs + " seconds" : "") +
+        (file.size > VIDEO_WARN ? " — this is quite large; a smaller file will load faster for visitors and cost less bandwidth." : "");
+    });
+    pv.addEventListener("error", function () {
+      setError(err, "This video can't be played in the browser. Please export it as an MP4 (H.264) file.");
+      $("[data-publish]").disabled = true;
+    }, { once: true });
+  }
+
+  function uuid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return "v" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+  }
+
+  function publishVideo() {
+    var file = preview.file;
+    if (!file) return;
+    var btn = $("[data-publish]");
+    var bar = $("[data-progress]");
+    var fill = $("span", bar);
+    var err = $("[data-video-error]");
+    setError(err, "");
+    busy(btn, true, "Uploading…");
+    $("[data-preview-cancel]").disabled = true;
+    bar.hidden = false;
+    fill.style.width = "0%";
+
+    var id = uuid().toLowerCase();
+    var chunks = Math.ceil(file.size / VIDEO_CHUNK);
+    var done = 0;
+    var posterSrc = null;
+
+    function sendChunk(i) {
+      var part = file.slice(i * VIDEO_CHUNK, Math.min(file.size, (i + 1) * VIDEO_CHUNK));
+      var attempt = function (tries) {
+        return api("video/upload/" + id + "/" + i, { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: part })
+          .catch(function (e) { if (tries > 0 && e.status !== 401 && e.status !== 403) return attempt(tries - 1); throw e; });
+      };
+      return attempt(2).then(function () {
+        done++;
+        fill.style.width = Math.round((done / (chunks + 1)) * 100) + "%";
+      });
+    }
+
+    var chain = Promise.resolve();
+    if (preview.poster) {
+      chain = chain.then(function () {
+        return api("photos", { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: preview.poster })
+          .then(function (r) { posterSrc = r.src; })
+          .catch(function () { /* poster is optional */ });
+      });
+    }
+    for (var i = 0; i < chunks; i++) chain = chain.then(sendChunk.bind(null, i));
+
+    chain.then(function () {
+      btn.textContent = "Publishing…";
+      return api("video/publish", { method: "POST", json: { uploadId: id, size: file.size, poster: posterSrc } });
+    }).then(function (r) {
+      fill.style.width = "100%";
+      state.video = r.video;
+      resetPreview();
+      renderVideo();
+      toast("New homepage video published.");
+    }).catch(function (e) {
+      setError(err, e.message || "The upload didn't finish. Please try again.");
+    }).then(function () {
+      busy(btn, false);
+      $("[data-preview-cancel]").disabled = false;
+    });
+  }
+
+  function initVideo() {
+    $("[data-video-enabled]").addEventListener("change", function (e) {
+      var box = e.target;
+      box.disabled = true;
+      api("video", { method: "PUT", json: { enabled: box.checked } }).then(function (r) {
+        state.video = r.video;
+        renderVideo();
+        toast(r.video.enabled ? "Video banner switched on." : "Video banner switched off.");
+      }).catch(function (err) {
+        box.checked = !box.checked;
+        toast(err.message, true);
+      }).then(function () { box.disabled = false; });
+    });
+
+    $("[data-play-current]").addEventListener("click", function () {
+      var v = $("[data-current-video]");
+      v.src = state.video.src;
+      v.controls = true;
+      v.play().catch(function () {});
+      $("[data-play-current]").hidden = true;
+    });
+
+    $("[data-restore]").addEventListener("click", function () {
+      if (!confirm("Go back to the original workshop video? Your uploaded video will be removed.")) return;
+      api("video", { method: "PUT", json: { restoreOriginal: true } }).then(function (r) {
+        state.video = r.video;
+        renderVideo();
+        toast("The original video is back on the homepage.");
+      }).catch(function (err) { toast(err.message, true); });
+    });
+
+    $("[data-video-file]").addEventListener("change", function (e) { chooseVideo(e.target.files[0]); });
+    $("[data-preview-cancel]").addEventListener("click", resetPreview);
+    $("[data-publish]").addEventListener("click", publishVideo);
+    $("[data-preview-sound]").addEventListener("click", function () {
+      var pv = $("[data-preview-video]");
+      pv.muted = !pv.muted;
+      if (!pv.muted && pv.paused) pv.play().catch(function () {});
+      this.textContent = pv.muted ? "Sound off" : "Sound on";
+      this.setAttribute("aria-label", pv.muted ? "Turn sound on" : "Turn sound off");
+    });
+  }
+
+  /* ---------- Tabs & start ---------- */
+
+  function initTabs() {
+    $$(".a-tab").forEach(function (t) {
+      t.addEventListener("click", function () {
+        var tab = t.getAttribute("data-tab");
+        if (tab === "video") {
+          show("video");
+          if (!state.video) loadVideo().catch(function (err) { toast(err.message, true); });
+          else renderVideo();
+        } else {
+          resetPreview();
+          show("products");
+        }
+      });
+    });
+  }
+
+  initAuth();
+  initProducts();
+  initVideo();
+  initTabs();
+
+  if (!handleEmailLink()) {
+    if (loadSession()) enterDashboard();
+    else show("login");
+  }
+})();

@@ -13,6 +13,12 @@
   var toggle = banner.querySelector("[data-video-sound]");
   if (!video) return;
 
+  // Homepage video settings from the admin dashboard (loaded with the shop data)
+  var settings = (window.ROGERS_SITE && window.ROGERS_SITE.video) || {};
+  if (settings.enabled === false) { banner.remove(); return; }
+  if (settings.src) video.setAttribute("data-src", settings.src);
+  if (settings.poster && settings.poster !== video.getAttribute("poster")) video.setAttribute("poster", settings.poster);
+
   var loaded = false;
   var inView = true;
 

@@ -22,48 +22,25 @@ A fast, static website for Rogers Made, hosted on Netlify with no build step. Cu
 
 - The basket is saved in the customer's browser, so it's still there if they leave and come back.
 - **Delivery:** each product has its own delivery charge. An order pays **one** delivery charge: the highest charge of the items in the basket.
-- **Payment isn't connected yet.** The checkout sends an **order request** (Forms → `order-request` in the Netlify dashboard). It includes the items, personalisation, delivery address and total, and is clearly marked **NOT PAID**. The customer is told that no payment has been taken and that you'll be in touch to arrange payment. Stock numbers don't go down automatically, so update `stock` in `products.js` when something sells.
+- **Payment isn't connected yet.** The checkout sends an **order request** (Forms → `order-request` in the Netlify dashboard). It includes the items, personalisation, delivery address and total, and is clearly marked **NOT PAID**. The customer is told that no payment has been taken and that you'll be in touch to arrange payment. Stock numbers don't go down automatically, so update the stock in the admin dashboard when something sells.
 - Card payment (e.g. Stripe) can be added later in the Payment section of `checkout.html` (`#payment-element`) and in `initCheckout` in `assets/js/main.js`.
 
-## Adding or editing products
+## Admin dashboard (products & homepage video)
 
-All products are in **`assets/js/products.js`**. The shop, product pages, basket and checkout update automatically.
+Go to **/admin/** and log in. From there you can:
 
-1. Upload your photos to `assets/images/products/` (see "Product photos" below).
-2. In `products.js`, copy the **TEMPLATE** block at the bottom of the file, paste it into the `ROGERS_PRODUCTS` list and edit it:
+- **Products:** add, edit and delete products; change names, descriptions, prices, delivery costs, stock and the personalisation box; upload up to 5 photos per product (resized automatically before upload). Saving updates the live shop straight away.
+- **Homepage Video:** switch the video banner on or off, preview a replacement MP4 before publishing it, publish it, or go back to the original workshop video.
 
-```js
-{
-  id: "oak-table-lamp",                 // unique, lowercase, dashes
-  name: "Oak Table Lamp",
-  category: "lamps",                    // lamps | christmas | signs | oak-gifts | furniture | bespoke
-  price: 65,                            // in pounds
-  delivery: 6.95,                       // UK delivery charge, 0 = free
-  stock: 1,                             // 0 shows "Sold out"
-  personalisation: "",                  // hint text to show a personalisation box, "" for none
-  summary: "One sentence about the piece.",
-  description: ["First paragraph.", "Second paragraph."],
-  features: ["Solid oak", "USB lead"],  // optional bullet list
-  images: ["/assets/images/products/oak-table-lamp-1.jpg"],   // up to 5
-  details: [["Timber", "Solid oak"], ["Size", "40cm tall"]],
-  badge: "One of a kind"                // optional, "" for none
-},
-```
+How it works:
 
-- **Remove a product:** delete its whole block, from `{` to `},`.
-- **Change a price or delivery charge:** edit `price` or `delivery`.
-- **Sold out:** set `stock: 0`. The product stays listed with a Sold out label.
+- **Login** uses Netlify Identity. Only accounts with the `admin` role can use the dashboard; every change is checked on the server. No passwords or keys are in the website code.
+- **Products** are stored in Netlify Database (`db/schema.ts`, migrations in `netlify/database/migrations/`). The 11 original products were imported automatically.
+- **Uploaded photos and videos** are stored in Netlify Blobs and served from `/uploads/…` and `/media/video/…`.
+- The shop pages load products from `/api/shop-data.js`, which is cached on Netlify's CDN and refreshed whenever you save in the admin.
+- Code: `admin/index.html`, `assets/js/admin.js`, `assets/css/admin.css`, `netlify/functions/`.
 
-The 11 products were copied from the Rogers Made shop on Numonday (names, descriptions, prices, stock and photos). The delivery charges are starting values. Change them to match your postage costs.
-
-Category names and descriptions are at the top of the same file (`ROGERS_CATEGORIES`). Categories with no products are hidden from the shop filters.
-
-## Product photos
-
-- Put photos in `assets/images/products/`.
-- Use simple lowercase file names with dashes and no spaces, e.g. `oak-table-lamp-1.jpg`.
-- List them in the product's `images`, starting with `/assets/images/products/`. Use up to five photos per product. The first photo is the main one on the card. Extra photos appear as thumbnails on the product page, where customers can step through them with the arrows (or swipe on mobile) and tap the main photo to view it full screen.
-- Phone photos are fine. They're resized automatically. Landscape or square photos look best on the cards.
+Category names and descriptions are in `netlify/lib/shared.ts` (`CATEGORIES`).
 
 ## Contact details & social links
 

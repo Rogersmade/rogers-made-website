@@ -1,25 +1,10 @@
-PUT YOUR PRODUCT PHOTOS IN THIS FOLDER
---------------------------------------
+PRODUCT PHOTOS
+--------------
 
-1. Name each photo simply: lowercase, dashes instead of spaces, no
-   special characters. For example:
-     oak-table-lamp-1.jpg
-     oak-table-lamp-2.jpg
+Products and their photos are now managed in the admin dashboard at
+/admin/ — no code editing needed. Photos uploaded there are resized
+automatically and stored in Netlify Blobs.
 
-2. Upload the photos into this folder (assets/images/products/).
-
-3. Open assets/js/products.js and list the photos in the product's
-   "images", starting each one with /assets/images/products/ :
-
-     images: [
-       "/assets/images/products/oak-table-lamp-1.jpg",
-       "/assets/images/products/oak-table-lamp-2.jpg"
-     ],
-
-   The first photo is the main one on the card. Any extra photos show
-   as thumbnails on the product page. Use up to FIVE photos per
-   product (any more are ignored).
-
-Photos straight from your phone are fine. The site automatically resizes
-and compresses them for visitors. Landscape or square photos look best
-on the product cards. .jpg, .png and .webp files all work.
+The photos in this folder belong to the original 11 products and are
+still used by them. Don't delete them unless the product using them has
+been removed or given new photos in the admin dashboard.
