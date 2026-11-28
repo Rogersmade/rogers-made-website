@@ -2,9 +2,9 @@
 // login token for a user with the "admin" role, otherwise it is refused.
 import type { Config, Context } from "@netlify/functions";
 import { purgeCache } from "@netlify/cache";
-import { eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
-import { products, siteSettings } from "../../db/schema.js";
+import { orders, products, siteSettings } from "../../db/schema.js";
 import {
   CATEGORIES, DEFAULT_VIDEO, PHOTO_MAX, PHOTO_TYPES, VIDEO_CHUNK, VIDEO_MAX,
   getVideoSettings, json, listProducts, photoStore, toPublic, videoStore,
@@ -96,6 +96,36 @@ const uploadKeys = (images: unknown[]) =>
   images.map((im) => (typeof im === "string" ? im : (im as { src: string }).src))
     .filter((s) => s.startsWith("/uploads/")).map((s) => s.slice("/uploads/".length));
 
+/* ---------- Orders ---------- */
+
+const FULFILMENT = ["new", "processing", "dispatched", "completed"];
+type OrderRow = typeof orders.$inferSelect;
+
+// Shape used by the admin Orders tab (amounts in pounds, like products)
+function toAdminOrder(o: OrderRow) {
+  return {
+    ref: o.id,
+    createdAt: o.createdAt,
+    paidAt: o.paidAt,
+    payment: o.status, // pending | paid | failed | expired | refunded
+    fulfilment: o.fulfilment,
+    fulfilmentUpdatedAt: o.fulfilmentUpdatedAt,
+    customerName: o.customerName,
+    email: o.email,
+    phone: o.phone,
+    address: o.address,
+    notes: o.notes,
+    items: o.items.map((i) => ({ id: i.id, name: i.name, qty: i.qty, unit: i.unitPence / 100, note: i.note || "" })),
+    subtotal: o.subtotalPence / 100,
+    delivery: o.deliveryPence / 100,
+    total: o.totalPence / 100,
+    refunded: o.refundedPence / 100,
+    refundedAt: o.refundedAt,
+    paymentIntentId: o.paymentIntentId,
+    stockConflict: o.stockConflict,
+  };
+}
+
 /* ---------- Handler ---------- */
 
 export default async (req: Request, context: Context) => {
@@ -150,6 +180,30 @@ export default async (req: Request, context: Context) => {
       }
       await refreshShop();
       return json({ product: toPublic(row) });
+    }
+
+    /* Orders (read-only except the fulfilment status; payment status is set only by the Stripe webhook) */
+    if (path === "orders" && method === "GET") {
+      const rows = await db.select().from(orders).orderBy(desc(orders.createdAt)).limit(1000);
+      return json({ orders: rows.map(toAdminOrder) });
+    }
+
+    const orderMatch = /^orders\/([A-Za-z0-9-]{1,40})$/.exec(path);
+    if (orderMatch && method === "PUT") {
+      const body = await req.json().catch(() => ({}));
+      const fulfilment = str(body?.fulfilment, 20);
+      if (!FULFILMENT.includes(fulfilment)) return json({ error: "Please choose a valid order status." }, 400);
+      const [row] = await db.update(orders)
+        .set({ fulfilment, fulfilmentUpdatedAt: new Date() })
+        .where(and(eq(orders.id, orderMatch[1]), inArray(orders.status, ["paid", "refunded"])))
+        .returning();
+      if (!row) {
+        const [exists] = await db.select({ id: orders.id }).from(orders).where(eq(orders.id, orderMatch[1]));
+        return exists
+          ? json({ error: "Only paid orders can be moved through the order stages." }, 409)
+          : json({ error: "Order not found." }, 404);
+      }
+      return json({ order: toAdminOrder(row) });
     }
 
     /* Photo upload (already resized in the browser) */

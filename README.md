@@ -22,14 +22,16 @@ A fast, static website for Rogers Made, hosted on Netlify with no build step. Cu
 
 - The basket is saved in the customer's browser, so it's still there if they leave and come back.
 - **Delivery:** each product has its own delivery charge. An order pays **one** delivery charge: the highest charge of the items in the basket.
-- **Payment isn't connected yet.** The checkout sends an **order request** (Forms → `order-request` in the Netlify dashboard). It includes the items, personalisation, delivery address and total, and is clearly marked **NOT PAID**. The customer is told that no payment has been taken and that you'll be in touch to arrange payment. Stock numbers don't go down automatically, so update the stock in the admin dashboard when something sells.
 - Card payment uses Stripe-hosted Checkout in **test mode**. `/api/checkout` (`netlify/functions/create-checkout.mts`) prices the basket from the database and creates the Stripe session; `/api/stripe-webhook` (`netlify/functions/stripe-webhook.mts`) verifies Stripe's signature, marks the order paid in the `orders` table and only then reduces stock. Needs the environment variables `ROGERS_STRIPE_SECRET_KEY` (restricted `rk_test_` key, Checkout Sessions: Write) and `ROGERS_STRIPE_WEBHOOK_SECRET` (`whsec_`). Live keys are refused by the code.
+- **Last-item protection:** when a customer goes to Stripe, their pending order reserves the items (stock itself only goes down once payment is confirmed). Anyone else trying to buy the same last piece is told it's reserved. The reservation ends when Stripe confirms payment, when the customer presses Back on Stripe (`/api/checkout/cancel` closes the Stripe session on the server), or when the session expires after about 30 minutes (Stripe's `checkout.session.expired` event). If a reservation is still pending after 2 hours, Stripe is asked what happened before anything is released; paid sessions are never released. If a paid order ever finds the stock already gone, it's flagged "Stock conflict" in the Orders tab. Checkout takes cards only (including Apple Pay and Google Pay). Shared logic: `netlify/lib/orders.ts`.
+- **Payment status** is only ever set by the verified Stripe webhook: `pending` (sent to Stripe), `paid` (stock reduced, exactly once), `failed` (delayed payment declined), `expired` (checkout abandoned; shown as Failed), `refunded` (full refund made in Stripe; partial refunds are shown on the paid order). Refunds don't put stock back automatically. The Stripe webhook endpoint should send `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired` and `charge.refunded`.
 
-## Admin dashboard (products & homepage video)
+## Admin dashboard (products, orders & homepage video)
 
 Go to **/admin/** and log in. From there you can:
 
 - **Products:** add, edit and delete products; change names, descriptions, prices, delivery costs, stock and the personalisation box; upload up to 5 photos per product (resized automatically before upload). Saving updates the live shop straight away.
+- **Orders:** every checkout, newest first, with the order reference, date, customer name, email, phone (if given), delivery address, products, quantities, personalisation, subtotal, delivery and total. Filter by payment status (Paid, Pending, Failed, Refunded) and move paid orders through **New → Processing → Dispatched → Completed**. The tab shows how many paid orders are still New.
 - **Homepage Video:** switch the video banner on or off, preview a replacement MP4 before publishing it, publish it, or go back to the original workshop video.
 
 How it works:

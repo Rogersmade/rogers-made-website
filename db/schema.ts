@@ -1,4 +1,5 @@
-import { pgTable, text, integer, jsonb, timestamp, boolean } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { pgTable, text, integer, jsonb, timestamp, boolean, check } from "drizzle-orm/pg-core";
 
 // One row per shop product. Prices are stored in pence to avoid rounding errors.
 export const products = pgTable("products", {
@@ -20,7 +21,7 @@ export const products = pgTable("products", {
   sortOrder: integer("sort_order").notNull().default(0),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => [check("products_stock_not_negative", sql`${t.stock} >= 0`)]);
 
 // Small key/value settings, e.g. the homepage video.
 export const siteSettings = pgTable("site_settings", {
@@ -29,13 +30,17 @@ export const siteSettings = pgTable("site_settings", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
-// One row per online checkout. Created as "pending" when the customer is sent
-// to Stripe; marked "paid" (and stock reduced) only by the verified Stripe webhook.
+// One row per online checkout. Created as "pending" just before the customer is
+// sent to Stripe: a pending order reserves its items, so nobody else can check out
+// the same last piece. Marked "paid" (and stock reduced) only once Stripe confirms
+// payment; released (expired/failed) when Stripe says the checkout ended unpaid.
+// status = payment status: pending | paid | failed | expired | refunded
+// fulfilment = order progress set in the admin: new | processing | dispatched | completed
 export type OrderItem = { id: string; name: string; qty: number; unitPence: number; note?: string };
 export const orders = pgTable("orders", {
   id: text().primaryKey(), // order reference, e.g. RM-261128-4F7K2Q
   stripeSessionId: text("stripe_session_id").unique(),
-  status: text().notNull().default("pending"), // pending | paid | expired
+  status: text().notNull().default("pending"), // pending | paid | failed | expired | refunded
   items: jsonb().$type<OrderItem[]>().notNull(),
   subtotalPence: integer("subtotal_pence").notNull(),
   deliveryPence: integer("delivery_pence").notNull(),
@@ -49,4 +54,10 @@ export const orders = pgTable("orders", {
   livemode: boolean().notNull().default(false),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   paidAt: timestamp("paid_at"),
+  fulfilment: text().notNull().default("new"),
+  fulfilmentUpdatedAt: timestamp("fulfilment_updated_at"),
+  refundedPence: integer("refunded_pence").notNull().default(0),
+  refundedAt: timestamp("refunded_at"),
+  cancelToken: text("cancel_token"), // lets the customer's own browser release the reservation via Stripe's Back link
+  stockConflict: boolean("stock_conflict").notNull().default(false), // paid, but there wasn't enough stock left
 });

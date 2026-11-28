@@ -917,6 +917,18 @@
     }
     var cancelled = form.querySelector("[data-checkout-cancelled]");
     if (params.get("cancelled") && cancelled) cancelled.hidden = false;
+    // Back from Stripe without paying: close that payment page and release the
+    // reserved items straight away, so the customer can try again
+    var released = Promise.resolve();
+    if (params.get("cancelled") && params.get("ref") && params.get("t")) {
+      released = fetch("/api/checkout/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ref: params.get("ref"), token: params.get("t") }),
+        keepalive: true
+      }).catch(function () { /* the reservation still ends when Stripe expires the session */ });
+      if (window.history && history.replaceState) history.replaceState(null, "", location.pathname + "?cancelled=1");
+    }
 
     function render() {
       var lines = readBasket();
@@ -983,7 +995,8 @@
         botField: val("bot-field")
       };
 
-      fetch("/api/checkout", {
+      released.then(function () {
+        return fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
@@ -1002,6 +1015,7 @@
           submit.disabled = false;
           submit.textContent = label;
         });
+      });
     });
   }
 

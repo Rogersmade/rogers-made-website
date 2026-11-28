@@ -1,13 +1,17 @@
 // Public: turns the customer's basket into a Stripe-hosted Checkout Session.
 // Prices, delivery and stock are always read from the database, never trusted
-// from the browser. The order is saved as "pending"; it only becomes "paid"
-// (and stock is only reduced) when the verified Stripe webhook confirms payment.
+// from the browser. The order is saved as "pending" first, which reserves its items
+// so two customers can't check out the same last piece; it only becomes "paid"
+// (and stock is only reduced) when Stripe confirms payment.
 import type { Config } from "@netlify/functions";
 import { randomBytes } from "node:crypto";
-import { inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { orders, products, type OrderItem } from "../../db/schema.js";
 import { json } from "../lib/shared.js";
+import { SESSION_MINUTES, isTestKey, resolveStaleReservations, stripeKey } from "../lib/orders.js";
+
+class Refusal extends Error { constructor(msg: string, public status: number) { super(msg); } }
 
 const str = (v: unknown, max = 200) => String(v ?? "").trim().slice(0, max);
 const POSTCODE = /^[A-Za-z]{1,2}[0-9][A-Za-z0-9]?\s*[0-9][A-Za-z]{2}$/;
@@ -20,9 +24,9 @@ function orderRef() {
 }
 
 export default async (req: Request) => {
-  const key = process.env.ROGERS_STRIPE_SECRET_KEY || "";
+  const key = stripeKey();
   // Test mode only: refuse to run with a live key (or no key).
-  if (!/^(rk|sk)_test_/.test(key)) {
+  if (!isTestKey(key)) {
     console.error("Stripe test key missing or not a test-mode key");
     return json({ error: "Online payment isn't available right now. Please try again later or get in touch." }, 503);
   }
@@ -45,29 +49,66 @@ export default async (req: Request) => {
   // Basket lines: [{ id, qty, note }]
   const lines = Array.isArray(body?.items) ? body.items.slice(0, 50) : [];
   if (!lines.length) return json({ error: "Your basket is empty." }, 400);
-  const ids = [...new Set(lines.map((l: any) => str(l?.id, 100)))] as string[];
-  const rows = await db.select().from(products).where(inArray(products.id, ids));
-  const byId = new Map(rows.map((p) => [p.id, p]));
-
-  const items: OrderItem[] = [];
-  const wanted = new Map<string, number>();
-  let delivery = 0;
-  for (const l of lines) {
-    const p = byId.get(str(l?.id, 100));
-    const qty = Math.floor(Number(l?.qty));
-    if (!p || !(p.pricePence > 0) || !(qty >= 1 && qty <= 99)) {
-      return json({ error: "Something in your basket is no longer available. Please review your basket." }, 409);
-    }
-    wanted.set(p.id, (wanted.get(p.id) || 0) + qty);
-    if (wanted.get(p.id)! > p.stock) {
-      return json({ error: `Sorry, only ${p.stock} of "${p.name}" ${p.stock === 1 ? "is" : "are"} available. Please update your basket.` }, 409);
-    }
-    const note = str(l?.note, 500);
-    items.push({ id: p.id, name: p.name, qty, unitPence: p.pricePence, ...(note ? { note } : {}) });
-    delivery = Math.max(delivery, p.deliveryPence); // one delivery charge per order (same rule as the basket)
-  }
-  const subtotal = items.reduce((n, i) => n + i.unitPence * i.qty, 0);
+  const ids = [...new Set(lines.map((l: any) => str(l?.id, 100)))].sort() as string[];
   const ref = orderRef();
+  const cancelToken = randomBytes(16).toString("hex");
+
+  // Reservations still pending after 2 hours are checked with Stripe (and released only if unpaid)
+  await resolveStaleReservations().catch((err) => console.error("stale reservation check failed", err));
+
+  // Check stock and save the reservation in one transaction. The product rows are
+  // locked, so checkouts for the same product run one at a time and can't both
+  // take the last item. Stock itself is unchanged until payment is confirmed.
+  let items: OrderItem[] = [];
+  let delivery = 0;
+  try {
+    await db.transaction(async (tx) => {
+      const rows = await tx.select().from(products).where(inArray(products.id, ids)).orderBy(asc(products.id)).for("update");
+      const byId = new Map(rows.map((p) => [p.id, p] as const));
+      const held = new Map<string, number>();
+      for (const o of await tx.select({ items: orders.items }).from(orders).where(eq(orders.status, "pending"))) {
+        for (const i of o.items) held.set(i.id, (held.get(i.id) || 0) + i.qty);
+      }
+
+      const wanted = new Map<string, number>();
+      for (const l of lines) {
+        const p = byId.get(str(l?.id, 100));
+        const qty = Math.floor(Number(l?.qty));
+        if (!p || !(p.pricePence > 0) || !(qty >= 1 && qty <= 99)) {
+          throw new Refusal("Something in your basket is no longer available. Please review your basket.", 409);
+        }
+        wanted.set(p.id, (wanted.get(p.id) || 0) + qty);
+        const free = p.stock - (held.get(p.id) || 0);
+        if (wanted.get(p.id)! > free) {
+          if (wanted.get(p.id)! <= p.stock) {
+            throw new Refusal(`Sorry, "${p.name}" is reserved by another customer who is checking out right now. If they don't complete their purchase it will be available again within about 30 minutes.`, 409);
+          }
+          throw new Refusal(`Sorry, only ${p.stock} of "${p.name}" ${p.stock === 1 ? "is" : "are"} available. Please update your basket.`, 409);
+        }
+        const note = str(l?.note, 500);
+        items.push({ id: p.id, name: p.name, qty, unitPence: p.pricePence, ...(note ? { note } : {}) });
+        delivery = Math.max(delivery, p.deliveryPence); // one delivery charge per order (same rule as the basket)
+      }
+      const subtotal = items.reduce((n, i) => n + i.unitPence * i.qty, 0);
+
+      await tx.insert(orders).values({
+        id: ref,
+        items,
+        subtotalPence: subtotal,
+        deliveryPence: delivery,
+        totalPence: subtotal + delivery,
+        customerName: customer.name,
+        email: customer.email,
+        phone: customer.phone,
+        address: { line1: customer.line1, line2: customer.line2, town: customer.town, county: customer.county, postcode: customer.postcode, country: customer.country },
+        notes: customer.notes,
+        cancelToken,
+      });
+    });
+  } catch (err) {
+    if (err instanceof Refusal) return json({ error: err.message }, err.status);
+    throw err;
+  }
 
   // Stripe Checkout Session (form-encoded API call; no SDK needed)
   const origin = new URL(req.url).origin;
@@ -76,7 +117,9 @@ export default async (req: Request) => {
     client_reference_id: ref,
     customer_email: customer.email,
     success_url: `${origin}/checkout?paid=${encodeURIComponent(ref)}`,
-    cancel_url: `${origin}/checkout?cancelled=1`,
+    cancel_url: `${origin}/checkout?cancelled=1&ref=${encodeURIComponent(ref)}&t=${cancelToken}`,
+    expires_at: String(Math.floor(Date.now() / 1000) + SESSION_MINUTES * 60),
+    "payment_method_types[0]": "card", // cards, Apple Pay and Google Pay; no delayed payment methods
     "metadata[order_ref]": ref,
     "payment_intent_data[metadata][order_ref]": ref,
     "payment_intent_data[description]": `Rogers Made order ${ref}`,
@@ -90,31 +133,26 @@ export default async (req: Request) => {
     if (i.note) f.set(`line_items[${n}][price_data][product_data][description]`, "Personalisation: " + i.note);
   });
 
-  const res = await fetch("https://api.stripe.com/v1/checkout/sessions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/x-www-form-urlencoded" },
-    body: f,
-  });
-  const session: any = await res.json().catch(() => ({}));
-  if (!res.ok || !session?.url) {
-    console.error("Stripe Checkout Session failed", res.status, session?.error?.type, session?.error?.message);
+  let session: any = {};
+  let res: Response | null = null;
+  try {
+    res = await fetch("https://api.stripe.com/v1/checkout/sessions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/x-www-form-urlencoded" },
+      body: f,
+    });
+    session = await res.json().catch(() => ({}));
+  } catch (err) {
+    console.error("Stripe request failed", err);
+  }
+  if (!res?.ok || !session?.url) {
+    console.error("Stripe Checkout Session failed", res?.status, session?.error?.type, session?.error?.message);
+    // No payment page exists, so the reservation is removed straight away
+    await db.delete(orders).where(and(eq(orders.id, ref), eq(orders.status, "pending"), isNull(orders.stripeSessionId)));
     return json({ error: "Payment couldn't be started just now. Your basket is saved, so please try again in a moment." }, 502);
   }
 
-  await db.insert(orders).values({
-    id: ref,
-    stripeSessionId: session.id,
-    items,
-    subtotalPence: subtotal,
-    deliveryPence: delivery,
-    totalPence: subtotal + delivery,
-    customerName: customer.name,
-    email: customer.email,
-    phone: customer.phone,
-    address: { line1: customer.line1, line2: customer.line2, town: customer.town, county: customer.county, postcode: customer.postcode, country: customer.country },
-    notes: customer.notes,
-    livemode: Boolean(session.livemode),
-  });
+  await db.update(orders).set({ stripeSessionId: session.id, livemode: Boolean(session.livemode) }).where(eq(orders.id, ref));
 
   return json({ url: session.url, ref });
 };

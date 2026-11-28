@@ -18,7 +18,7 @@
   var $ = function (sel, root) { return (root || document).querySelector(sel); };
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
 
-  var state = { categories: [], products: [], editing: null, photos: [], video: null, pendingToken: null, passwordMode: null };
+  var state = { categories: [], products: [], editing: null, photos: [], video: null, pendingToken: null, passwordMode: null, orders: null, orderFilter: "all", openOrders: {} };
 
   function esc(v) {
     return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -31,7 +31,7 @@
 
   function show(view) {
     $$("[data-view]").forEach(function (el) { el.hidden = el.getAttribute("data-view") !== view; });
-    var signedIn = ["products", "editor", "video"].indexOf(view) !== -1;
+    var signedIn = ["products", "editor", "video", "orders"].indexOf(view) !== -1;
     $$("[data-when=in]").forEach(function (el) { el.hidden = !signedIn; });
     $$(".a-tab").forEach(function (t) {
       var tab = t.getAttribute("data-tab");
@@ -142,6 +142,8 @@
       return loadProducts();
     }).then(function () {
       show("products");
+      // Fetch orders quietly so the Orders tab can show how many are new
+      loadOrders().catch(function () {});
     }).catch(function (err) {
       if (err.status !== 401 && err.status !== 403) { show("login"); setError($("[data-form=login]"), err.message); }
     });
@@ -684,6 +686,166 @@
     });
   }
 
+  /* ---------- Orders ---------- */
+  // Payment status is set only by the verified Stripe webhook. The admin can
+  // only move paid orders through New → Processing → Dispatched → Completed.
+
+  var FULFILMENT = [["new", "New"], ["processing", "Processing"], ["dispatched", "Dispatched"], ["completed", "Completed"]];
+  var PAYMENT = {
+    paid: { label: "Paid", cls: "is-paid" },
+    pending: { label: "Pending", cls: "is-pending" },
+    failed: { label: "Failed", cls: "is-failed" },
+    expired: { label: "Failed", cls: "is-failed" },
+    refunded: { label: "Refunded", cls: "is-refunded" }
+  };
+
+  function pounds(n) { return "£" + Number(n || 0).toFixed(2); }
+  function when(d) {
+    if (!d) return "";
+    return new Date(d).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
+  }
+  function fulfilmentLabel(v) {
+    for (var i = 0; i < FULFILMENT.length; i++) if (FULFILMENT[i][0] === v) return FULFILMENT[i][1];
+    return "New";
+  }
+  function isPaidOrder(o) { return o.payment === "paid" || o.payment === "refunded"; }
+  function paymentGroup(o) { return o.payment === "expired" ? "failed" : o.payment; }
+
+  function loadOrders() {
+    return api("orders").then(function (data) {
+      state.orders = data.orders || [];
+      renderOrders();
+    });
+  }
+
+  function updateNewCount() {
+    var n = (state.orders || []).filter(function (o) { return o.payment === "paid" && o.fulfilment === "new"; }).length;
+    var badge = $("[data-new-orders]");
+    badge.textContent = n;
+    badge.hidden = !n;
+    badge.setAttribute("aria-label", n + " new paid " + (n === 1 ? "order" : "orders"));
+  }
+
+  function paymentNote(o) {
+    if (o.payment === "paid") return "Paid " + when(o.paidAt) + (o.refunded > 0 ? " · " + pounds(o.refunded) + " refunded" : "");
+    if (o.payment === "refunded") return "Refunded " + pounds(o.refunded || o.total) + (o.refundedAt ? " on " + when(o.refundedAt) : "");
+    if (o.payment === "pending") return "Awaiting payment. The customer is on (or left) the Stripe payment page. Their items are reserved, without reducing stock, until Stripe confirms payment or the checkout ends unpaid (normally within 30 minutes).";
+    if (o.payment === "failed") return "The payment failed. No money was taken and stock was not reduced.";
+    if (o.payment === "expired") return "Checkout was abandoned or expired. No money was taken and stock was not reduced.";
+    return "";
+  }
+
+  function addressLines(a) {
+    a = a || {};
+    return [a.line1, a.line2, a.town, a.county, a.postcode, a.country].filter(function (s) { return s && String(s).trim(); });
+  }
+
+  function orderHTML(o) {
+    var pay = PAYMENT[o.payment] || { label: o.payment, cls: "" };
+    var paid = isPaidOrder(o);
+    var count = o.items.reduce(function (n, i) { return n + i.qty; }, 0);
+    var open = state.openOrders[o.ref] ? " open" : "";
+
+    var items = o.items.map(function (i) {
+      return '<tr><td><div class="a-o-item">' + esc(i.name) + '</div>' +
+        (i.note ? '<div class="a-o-note"><span>Personalisation:</span> ' + esc(i.note) + '</div>' : "") +
+        '</td><td class="a-num">' + i.qty + '</td><td class="a-num">' + pounds(i.unit) + '</td><td class="a-num">' + pounds(i.unit * i.qty) + '</td></tr>';
+    }).join("");
+
+    var status = paid
+      ? '<label class="a-o-status">Order status<select data-fulfilment="' + esc(o.ref) + '">' +
+          FULFILMENT.map(function (f) { return '<option value="' + f[0] + '"' + (o.fulfilment === f[0] ? " selected" : "") + '>' + f[1] + '</option>'; }).join("") +
+        '</select><small>' + (o.fulfilmentUpdatedAt ? "Last changed " + esc(when(o.fulfilmentUpdatedAt)) : "Saved automatically when changed") + '</small></label>'
+      : '<p class="a-muted a-small">Order status can be set once Stripe confirms payment.</p>';
+
+    return '<li class="a-order' + (paid ? "" : " is-unpaid") + '"><details data-order="' + esc(o.ref) + '"' + open + '>' +
+      '<summary>' +
+        '<span class="a-o-ref"><strong>' + esc(o.ref) + '</strong><span>' + esc(when(o.createdAt)) + '</span></span>' +
+        '<span class="a-o-who"><strong>' + esc(o.customerName) + '</strong><span>' + count + (count === 1 ? " item" : " items") + '</span></span>' +
+        '<span class="a-o-total">' + (o.stockConflict ? '<span class="a-o-flag" title="Stock conflict">!</span> ' : "") + pounds(o.total) + '</span>' +
+        '<span class="a-badge a-o-pay ' + pay.cls + '">' + esc(pay.label) + '</span>' +
+        '<span class="a-badge a-badge-stage' + (paid ? " is-" + esc(o.fulfilment) : " is-none") + '">' + (paid ? esc(fulfilmentLabel(o.fulfilment)) : "—") + '</span>' +
+      '</summary>' +
+      '<div class="a-o-body">' +
+        '<div class="a-o-grid">' +
+          '<div><h3>Customer</h3><p>' + esc(o.customerName) + '</p>' +
+            '<p><a class="a-link" href="mailto:' + esc(o.email) + '">' + esc(o.email) + '</a></p>' +
+            '<p>' + (o.phone ? '<a class="a-link" href="tel:' + esc(o.phone.replace(/[^\d+]/g, "")) + '">' + esc(o.phone) + '</a>' : '<span class="a-muted">No phone number given</span>') + '</p></div>' +
+          '<div><h3>Delivery address</h3><p>' + addressLines(o.address).map(esc).join("<br>") + '</p></div>' +
+          '<div><h3>Payment</h3><p><span class="a-badge ' + pay.cls + '">' + esc(pay.label) + '</span></p><p class="a-small a-muted">' + esc(paymentNote(o)) + '</p>' +
+            (o.paymentIntentId ? '<p class="a-small a-muted">Stripe payment: <code>' + esc(o.paymentIntentId) + '</code></p>' : "") + '</div>' +
+        '</div>' +
+        '<table class="a-o-items"><thead><tr><th>Product</th><th class="a-num">Qty</th><th class="a-num">Price</th><th class="a-num">Total</th></tr></thead>' +
+          '<tbody>' + items + '</tbody>' +
+          '<tfoot><tr><td colspan="3">Subtotal</td><td class="a-num">' + pounds(o.subtotal) + '</td></tr>' +
+          '<tr><td colspan="3">Delivery</td><td class="a-num">' + (o.delivery ? pounds(o.delivery) : "Free") + '</td></tr>' +
+          '<tr class="a-o-grand"><td colspan="3">Order total</td><td class="a-num">' + pounds(o.total) + '</td></tr></tfoot>' +
+        '</table>' +
+        (o.stockConflict ? '<p class="a-o-conflict"><strong>Stock conflict:</strong> this order was paid but there wasn\'t enough stock left, so stock wasn\'t reduced for it. Check you can make it, otherwise refund it in Stripe and contact the customer.</p>' : "") +
+        (o.notes ? '<div class="a-o-notes"><h3>Customer notes</h3><p>' + esc(o.notes) + '</p></div>' : "") +
+        status +
+      '</div></details></li>';
+  }
+
+  function renderOrders() {
+    var all = state.orders || [];
+    var f = state.orderFilter;
+    var list = f === "all" ? all : all.filter(function (o) { return paymentGroup(o) === f; });
+    var paid = all.filter(isPaidOrder).length;
+    var fresh = all.filter(function (o) { return o.payment === "paid" && o.fulfilment === "new"; }).length;
+    $("[data-order-count]").textContent = all.length
+      ? all.length + (all.length === 1 ? " order" : " orders") + " · " + paid + " paid" + (fresh ? " · " + fresh + " new to process" : "")
+      : "No orders yet";
+    $$("[data-filter]").forEach(function (b) { b.classList.toggle("is-active", b.getAttribute("data-filter") === f); b.setAttribute("aria-pressed", String(b.getAttribute("data-filter") === f)); });
+    updateNewCount();
+    var ul = $("[data-order-list]");
+    if (!list.length) {
+      ul.innerHTML = '<li class="a-empty">' + (all.length ? "No orders with this payment status." : "No orders yet. Orders appear here when customers check out.") + '</li>';
+      return;
+    }
+    ul.innerHTML = list.map(orderHTML).join("");
+  }
+
+  function initOrders() {
+    var ul = $("[data-order-list]");
+    // Remember which orders are expanded so a refresh doesn't close them
+    ul.addEventListener("toggle", function (e) {
+      var d = e.target;
+      if (d.matches && d.matches("details[data-order]")) state.openOrders[d.getAttribute("data-order")] = d.open;
+    }, true);
+
+    ul.addEventListener("change", function (e) {
+      var sel = e.target.closest("select[data-fulfilment]");
+      if (!sel) return;
+      var ref = sel.getAttribute("data-fulfilment");
+      var order = state.orders.filter(function (o) { return o.ref === ref; })[0];
+      var previous = order ? order.fulfilment : "new";
+      sel.disabled = true;
+      api("orders/" + encodeURIComponent(ref), { method: "PUT", json: { fulfilment: sel.value } }).then(function (r) {
+        for (var i = 0; i < state.orders.length; i++) if (state.orders[i].ref === ref) state.orders[i] = r.order;
+        renderOrders();
+        toast("Order " + ref + " marked as " + fulfilmentLabel(r.order.fulfilment) + ".");
+      }).catch(function (err) {
+        sel.value = previous;
+        sel.disabled = false;
+        toast(err.message, true);
+      });
+    });
+
+    $("[data-order-filters]").addEventListener("click", function (e) {
+      var b = e.target.closest("[data-filter]");
+      if (!b) return;
+      state.orderFilter = b.getAttribute("data-filter");
+      renderOrders();
+    });
+
+    $("[data-refresh-orders]").addEventListener("click", function () {
+      var btn = this;
+      busy(btn, true, "Refreshing…");
+      loadOrders().catch(function (err) { toast(err.message, true); }).then(function () { busy(btn, false); });
+    });
+  }
+
   /* ---------- Tabs & start ---------- */
 
   function initTabs() {
@@ -694,6 +856,12 @@
           show("video");
           if (!state.video) loadVideo().catch(function (err) { toast(err.message, true); });
           else renderVideo();
+        } else if (tab === "orders") {
+          resetPreview();
+          show("orders");
+          if (state.orders) renderOrders();
+          else $("[data-order-list]").innerHTML = '<li class="a-empty">Loading orders…</li>';
+          loadOrders().catch(function (err) { toast(err.message, true); });
         } else {
           resetPreview();
           show("products");
@@ -705,6 +873,7 @@
   initAuth();
   initProducts();
   initVideo();
+  initOrders();
   initTabs();
 
   if (!handleEmailLink()) {

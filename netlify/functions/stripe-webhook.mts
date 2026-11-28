@@ -1,12 +1,13 @@
-// Stripe webhook: the only place an order is marked "paid" and stock reduced.
+// Stripe webhook: confirms payments (marks the order "paid" and reduces stock once)
+// and releases reservations for checkouts that ended unpaid.
 // Every request is verified with the webhook signing secret, so nobody can fake
 // a payment by calling this URL. Safe to receive the same event more than once.
 import type { Config } from "@netlify/functions";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { purgeCache } from "@netlify/cache";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
-import { orders, products } from "../../db/schema.js";
+import { orders } from "../../db/schema.js";
+import { markPaid, markUnpaid } from "../lib/orders.js";
 
 const TOLERANCE_SECONDS = 300;
 
@@ -19,26 +20,21 @@ function verify(raw: string, header: string, secret: string) {
   return sigs.some((s) => { const b = Buffer.from(s); return b.length === expected.length && timingSafeEqual(b, expected); });
 }
 
-async function markPaid(session: any) {
-  const paid = await db.transaction(async (tx) => {
-    const [order] = await tx.update(orders)
-      .set({ status: "paid", paidAt: new Date(), paymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : null })
-      .where(and(eq(orders.stripeSessionId, session.id), eq(orders.status, "pending")))
-      .returning();
-    if (!order) return null; // unknown session or already processed
-    const qty = new Map<string, number>();
-    for (const i of order.items) qty.set(i.id, (qty.get(i.id) || 0) + i.qty);
-    for (const [id, n] of qty) {
-      await tx.update(products)
-        .set({ stock: sql`GREATEST(${products.stock} - ${n}, 0)`, updatedAt: new Date() })
-        .where(eq(products.id, id));
-    }
-    return order;
-  });
-  if (!paid) return;
-  if (paid.totalPence !== session.amount_total) console.warn(`Order ${paid.id}: Stripe total ${session.amount_total} differs from order total ${paid.totalPence}`);
-  console.log(`Order ${paid.id} paid; stock updated`);
-  try { await purgeCache({ tags: ["shop"] }); } catch (err) { console.error("cache purge failed", err); }
+// Refund made in the Stripe dashboard. Records the refunded amount; a full refund
+// changes the payment status to "refunded". Stock is not changed automatically.
+async function markRefunded(charge: any) {
+  const pi = typeof charge?.payment_intent === "string" ? charge.payment_intent : charge?.payment_intent?.id;
+  const ref = charge?.metadata?.order_ref;
+  if (!pi && !ref) return;
+  const refunded = Math.max(0, Math.floor(Number(charge.amount_refunded) || 0));
+  const full = charge.refunded === true;
+  const match = pi && ref ? or(eq(orders.paymentIntentId, pi), eq(orders.id, ref)) : pi ? eq(orders.paymentIntentId, pi) : eq(orders.id, ref);
+  const [order] = await db.update(orders)
+    .set({ refundedPence: sql`GREATEST(${orders.refundedPence}, ${refunded})`, refundedAt: new Date(), ...(full ? { status: "refunded" } : {}) })
+    .where(and(match, inArray(orders.status, ["paid", "refunded"])))
+    .returning({ id: orders.id });
+  if (order) console.log(`Order ${order.id}: ${full ? "fully" : "partly"} refunded (${refunded}p)`);
+  else console.warn(`Refund for payment ${pi || ref} has no matching paid order`);
 }
 
 export default async (req: Request) => {
@@ -54,9 +50,10 @@ export default async (req: Request) => {
 
   if (event.type === "checkout.session.completed" && session?.payment_status === "paid") await markPaid(session);
   else if (event.type === "checkout.session.async_payment_succeeded") await markPaid(session);
-  else if (event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed") {
-    await db.update(orders).set({ status: "expired" }).where(and(eq(orders.stripeSessionId, session.id), eq(orders.status, "pending")));
-  }
+  // Abandoned checkout / declined delayed payment: no payment taken, reservation released, stock untouched
+  else if (event.type === "checkout.session.expired") await markUnpaid(session.id, "expired");
+  else if (event.type === "checkout.session.async_payment_failed") await markUnpaid(session.id, "failed");
+  else if (event.type === "charge.refunded") await markRefunded(session);
   return new Response("ok");
 };
 
