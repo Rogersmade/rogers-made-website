@@ -888,10 +888,11 @@
   }
 
   /* ---------- Checkout page ----------
-     Payment isn't connected yet. The form sends an order request
-     (through Netlify Forms) and clearly tells the customer that
-     nothing has been paid. Card payment (Stripe) can be added in
-     the payment section later. */
+     The form sends the basket and delivery details to /api/checkout,
+     which creates a Stripe-hosted Checkout page (test mode) and
+     redirects there. Stripe sends the customer back with ?paid=REF
+     on success or ?cancelled=1 if they go back. The order is only
+     confirmed (and stock reduced) by the Stripe webhook. */
 
   function initCheckout() {
     var form = document.querySelector("form[data-checkout-form]");
@@ -903,18 +904,19 @@
     var success = document.querySelector("[data-order-success]");
     var status = form.querySelector("[data-form-status]");
     var submit = form.querySelector('[type="submit"]');
+    var params = new URLSearchParams(location.search);
 
-    function orderText(lines, t) {
-      return lines.map(function (l) {
-        var p = productById(l.id);
-        return l.qty + " x " + p.name + " (" + money(p.price) + " each) = " + money(Number(p.price) * l.qty) +
-          (l.note ? "\n   Personalisation: " + l.note.replace(/\s*\n\s*/g, " / ") : "");
-      }).join("\n") +
-      "\n\nSubtotal: " + money(t.subtotal) +
-      "\nDelivery: " + (t.delivery === 0 ? "Free" : money(t.delivery)) +
-      (t.notes.length ? " (" + t.notes.join("; ") + ")" : "") +
-      "\nTotal payable: " + money(t.total);
+    // Back from Stripe after a successful payment
+    if (params.get("paid")) {
+      saveBasket([]);
+      layout.hidden = true;
+      success.querySelector("[data-order-ref]").textContent = params.get("paid").slice(0, 40);
+      success.hidden = false;
+      success.focus({ preventScroll: true });
+      return;
     }
+    var cancelled = form.querySelector("[data-checkout-cancelled]");
+    if (params.get("cancelled") && cancelled) cancelled.hidden = false;
 
     function render() {
       var lines = readBasket();
@@ -929,7 +931,7 @@
         '<div class="summary-headline"><h2>Order summary</h2><a class="text-link" href="/basket">Edit basket</a></div>' +
         '<div class="checkout-items">' + lines.map(function (l) { return lineHtml(l, lines, false); }).join("") + "</div>" +
         summaryRowsHtml(t).replace("<dt>Total</dt>", "<dt>Total payable</dt>");
-      submit.textContent = "Send order request — " + money(t.total);
+      submit.textContent = "Continue to secure payment — " + money(t.total);
       return { lines: lines, totals: t };
     }
 
@@ -949,6 +951,8 @@
 
     render();
     window.addEventListener("storage", function (e) { if (e.key === BASKET_KEY) render(); });
+    // Coming back from Stripe with the browser's Back button: re-enable the button
+    window.addEventListener("pageshow", function (e) { if (e.persisted) { submit.disabled = false; render(); } });
 
     form.addEventListener("submit", function (e) {
       e.preventDefault();
@@ -964,41 +968,37 @@
       var order = render();
       if (!order) return;
 
-      var d = new Date();
-      var ref = "RM-" + String(d.getFullYear()).slice(2) + ("0" + (d.getMonth() + 1)).slice(-2) + ("0" + d.getDate()).slice(-2) +
-        "-" + Math.floor(1000 + Math.random() * 9000);
-      form.querySelector('[name="order"]').value = orderText(order.lines, order.totals);
-      form.querySelector('[name="order-reference"]').value = ref;
-      form.querySelector('[name="subtotal"]').value = money(order.totals.subtotal);
-      form.querySelector('[name="delivery"]').value = order.totals.delivery === 0 ? "Free" : money(order.totals.delivery);
-      form.querySelector('[name="total"]').value = money(order.totals.total);
-
       submit.disabled = true;
       var label = submit.textContent;
-      submit.textContent = "Sending…";
+      submit.textContent = "Taking you to secure payment…";
 
-      fetch("/", {
+      function val(name) { var el = form.querySelector('[name="' + name + '"]'); return el ? el.value.trim() : ""; }
+      var payload = {
+        items: order.lines.map(function (l) { return { id: l.id, qty: l.qty, note: l.note }; }),
+        customer: {
+          name: val("name"), email: val("email"), phone: val("phone"),
+          line1: val("address-line-1"), line2: val("address-line-2"), town: val("town"),
+          county: val("county"), postcode: val("postcode"), notes: val("notes")
+        },
+        botField: val("bot-field")
+      };
+
+      fetch("/api/checkout", {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams(new FormData(form)).toString()
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
       })
         .then(function (res) {
-          if (!res.ok) throw new Error("Request failed with status " + res.status);
-          var nameField = form.querySelector('[name="name"]');
-          success.querySelector("[data-order-ref]").textContent = ref;
-          success.querySelector("[data-order-name]").textContent = nameField.value.trim().split(" ")[0];
-          success.querySelector("[data-order-email]").textContent = form.querySelector('[name="email"]').value.trim();
-          success.querySelector("[data-order-total]").textContent = money(order.totals.total);
-          saveBasket([]);
-          layout.hidden = true;
-          success.hidden = false;
-          window.scrollTo({ top: 0, behavior: "smooth" });
-          success.focus({ preventScroll: true });
+          return res.json().catch(function () { return {}; }).then(function (data) {
+            if (!res.ok || !data.url) throw new Error(data.error || "");
+            location.href = data.url;
+          });
         })
-        .catch(function () {
+        .catch(function (err) {
           status.className = "form-status error";
-          status.textContent = "Sorry, your order request couldn't be sent just now. Your basket is saved, so please try again in a moment" +
-            (SETTINGS.email ? ", or email " + SETTINGS.email + " directly." : ".");
+          status.textContent = (err && err.message) ||
+            ("Sorry, payment couldn't be started just now. Your basket is saved, so please try again in a moment" +
+            (SETTINGS.email ? ", or email " + SETTINGS.email + " directly." : "."));
           submit.disabled = false;
           submit.textContent = label;
         });

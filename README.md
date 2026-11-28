@@ -23,7 +23,7 @@ A fast, static website for Rogers Made, hosted on Netlify with no build step. Cu
 - The basket is saved in the customer's browser, so it's still there if they leave and come back.
 - **Delivery:** each product has its own delivery charge. An order pays **one** delivery charge: the highest charge of the items in the basket.
 - **Payment isn't connected yet.** The checkout sends an **order request** (Forms → `order-request` in the Netlify dashboard). It includes the items, personalisation, delivery address and total, and is clearly marked **NOT PAID**. The customer is told that no payment has been taken and that you'll be in touch to arrange payment. Stock numbers don't go down automatically, so update the stock in the admin dashboard when something sells.
-- Card payment (e.g. Stripe) can be added later in the Payment section of `checkout.html` (`#payment-element`) and in `initCheckout` in `assets/js/main.js`.
+- Card payment uses Stripe-hosted Checkout in **test mode**. `/api/checkout` (`netlify/functions/create-checkout.mts`) prices the basket from the database and creates the Stripe session; `/api/stripe-webhook` (`netlify/functions/stripe-webhook.mts`) verifies Stripe's signature, marks the order paid in the `orders` table and only then reduces stock. Needs the environment variables `ROGERS_STRIPE_SECRET_KEY` (restricted `rk_test_` key, Checkout Sessions: Write) and `ROGERS_STRIPE_WEBHOOK_SECRET` (`whsec_`). Live keys are refused by the code.
 
 ## Admin dashboard (products & homepage video)
 
