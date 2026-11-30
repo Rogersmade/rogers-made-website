@@ -7,7 +7,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { orders } from "../../db/schema.js";
-import { markPaid, markUnpaid } from "../lib/orders.js";
+import { markPaid, markUnpaid, paymentMode, sameMode } from "../lib/orders.js";
 
 const TOLERANCE_SECONDS = 300;
 
@@ -45,7 +45,13 @@ export default async (req: Request) => {
   if (!verify(raw, req.headers.get("stripe-signature") || "", secret)) return new Response("Invalid signature", { status: 400 });
 
   const event = JSON.parse(raw);
-  if (event.livemode) { console.warn("Ignoring live-mode Stripe event (test mode only)"); return new Response("ok"); }
+  // A verified event from the other Stripe mode means the keys don't match (e.g. a live
+  // webhook secret but still a test key). Refuse it with an error so Stripe keeps
+  // retrying for up to 3 days, and the payment is picked up once the keys are fixed.
+  if (!sameMode(event)) {
+    console.error(`Stripe ${event.livemode ? "live" : "test"}-mode event refused: this site's payment mode is ${paymentMode() || "unavailable"}. Check the Stripe key and webhook secret match.`);
+    return new Response("Payment mode mismatch", { status: 503 });
+  }
   const session = event.data?.object;
 
   if (event.type === "checkout.session.completed" && session?.payment_status === "paid") await markPaid(session);

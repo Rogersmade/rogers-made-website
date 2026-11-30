@@ -9,7 +9,7 @@ import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { orders, products, type OrderItem } from "../../db/schema.js";
 import { json } from "../lib/shared.js";
-import { SESSION_MINUTES, isTestKey, resolveStaleReservations, stripeKey } from "../lib/orders.js";
+import { SESSION_MINUTES, paymentMode, resolveStaleReservations, stripeKey } from "../lib/orders.js";
 
 class Refusal extends Error { constructor(msg: string, public status: number) { super(msg); } }
 
@@ -25,9 +25,9 @@ function orderRef() {
 
 export default async (req: Request) => {
   const key = stripeKey();
-  // Test mode only: refuse to run with a live key (or no key).
-  if (!isTestKey(key)) {
-    console.error("Stripe test key missing or not a test-mode key");
+  // Test key: test payments anywhere. Live key: real payments, on the live site only.
+  if (!paymentMode()) {
+    console.error("Payments unavailable: Stripe key missing or invalid, or a live key outside the live site");
     return json({ error: "Online payment isn't available right now. Please try again later or get in touch." }, 503);
   }
 
@@ -116,7 +116,7 @@ export default async (req: Request) => {
     mode: "payment",
     client_reference_id: ref,
     customer_email: customer.email,
-    success_url: `${origin}/checkout?paid=${encodeURIComponent(ref)}`,
+    success_url: `${origin}/checkout?paid=${encodeURIComponent(ref)}&t=${cancelToken}`, // the private code lets the page ask the server to confirm with Stripe
     cancel_url: `${origin}/checkout?cancelled=1&ref=${encodeURIComponent(ref)}&t=${cancelToken}`,
     expires_at: String(Math.floor(Date.now() / 1000) + SESSION_MINUTES * 60),
     "payment_method_types[0]": "card", // cards, Apple Pay and Google Pay; no delayed payment methods

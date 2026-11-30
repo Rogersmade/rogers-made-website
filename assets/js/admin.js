@@ -138,7 +138,8 @@
 
   function enterDashboard() {
     show("loading");
-    return api("me").then(function () {
+    return api("me").then(function (me) {
+      applyEmailMode(me && me.emailMode);
       return loadProducts();
     }).then(function () {
       show("products");
@@ -711,9 +712,31 @@
   function isPaidOrder(o) { return o.payment === "paid" || o.payment === "refunded"; }
   function paymentGroup(o) { return o.payment === "expired" ? "failed" : o.payment; }
 
+  // The TEST MODE banner is visible by default and hidden only when the server
+  // confirms this is the published live site, so it stays up if anything goes wrong.
+  function applyEmailMode(mode) {
+    $("[data-email-test-mode]").hidden = !!(mode && mode.live === true);
+    if (mode && mode.testRecipient) $$("[data-test-recipient]").forEach(function (el) { el.textContent = mode.testRecipient; });
+  }
+
+  // Which Stripe mode checkout is using, from the server
+  function applyPaymentMode(mode) {
+    var el = $("[data-payment-mode]");
+    var text = {
+      test: "Payments: Stripe TEST mode. No real money is taken; customers pay with test cards.",
+      live: "Payments: LIVE. Customers are charged real money.",
+      unavailable: "Payments: unavailable. Checkout can't start: the Stripe key is missing or invalid (live keys only work on the live site)."
+    }[mode];
+    el.hidden = !text;
+    el.textContent = text || "";
+    el.className = "a-pay-mode is-" + (mode || "unknown");
+  }
+
   function loadOrders() {
     return api("orders").then(function (data) {
       state.orders = data.orders || [];
+      applyEmailMode(data.emailMode);
+      applyPaymentMode(data.paymentMode);
       renderOrders();
     });
   }
@@ -740,6 +763,15 @@
     return [a.line1, a.line2, a.town, a.county, a.postcode, a.country].filter(function (s) { return s && String(s).trim(); });
   }
 
+  function emailNote(e, kind) {
+    if (!e) return '<span class="a-muted">' + (kind === "dispatch" ? "Sent when you mark the order Dispatched" : "Not sent") + '</span>';
+    var to = e.test ? " (test, sent to you instead of the customer)" : (e.to ? " to " + esc(e.to) : "");
+    if (e.status === "sent") return '<span class="a-o-email is-sent">Sent</span> ' + esc(when(e.sentAt)) + to;
+    if (e.status === "skipped") return '<span class="a-o-email is-skipped">Not sent</span> <span class="a-muted">' + esc(e.error || "") + '</span>';
+    if (e.status === "failed") return '<span class="a-o-email is-failed">Not sent yet</span> <span class="a-muted">Retrying automatically</span>' + (e.error ? ' <span class="a-muted" title="' + esc(e.error) + '">(details)</span>' : "");
+    return '<span class="a-muted">Sending…</span>';
+  }
+
   function orderHTML(o) {
     var pay = PAYMENT[o.payment] || { label: o.payment, cls: "" };
     var paid = isPaidOrder(o);
@@ -757,6 +789,22 @@
           FULFILMENT.map(function (f) { return '<option value="' + f[0] + '"' + (o.fulfilment === f[0] ? " selected" : "") + '>' + f[1] + '</option>'; }).join("") +
         '</select><small>' + (o.fulfilmentUpdatedAt ? "Last changed " + esc(when(o.fulfilmentUpdatedAt)) : "Saved automatically when changed") + '</small></label>'
       : '<p class="a-muted a-small">Order status can be set once Stripe confirms payment.</p>';
+
+    var t = o.tracking || {};
+    var tracking = paid
+      ? '<fieldset class="a-o-tracking" data-tracking="' + esc(o.ref) + '"><legend>Tracking (optional)</legend>' +
+          '<p class="a-small a-muted">Add these before choosing Dispatched and they\'re included in the customer\'s dispatch email.</p>' +
+          '<div class="a-o-tracking-row">' +
+            '<label>Carrier<input name="carrier" maxlength="60" value="' + esc(t.carrier || "") + '" placeholder="e.g. Royal Mail"></label>' +
+            '<label>Tracking number<input name="number" maxlength="80" value="' + esc(t.number || "") + '"></label>' +
+            '<label>Tracking link<input name="url" type="url" maxlength="500" value="' + esc(t.url || "") + '" placeholder="https://"></label>' +
+          '</div></fieldset>'
+      : "";
+
+    var emails = paid ? '<div class="a-o-emails"><h3>Customer emails</h3><ul>' +
+      [["confirmation", "Order confirmation"], ["owner_copy", "Your copy"], ["dispatch", "Dispatch email"]].map(function (k) {
+        return '<li>' + k[1] + ': ' + emailNote((o.emails || {})[k[0]], k[0]) + '</li>';
+      }).join("") + '</ul></div>' : "";
 
     return '<li class="a-order' + (paid ? "" : " is-unpaid") + '"><details data-order="' + esc(o.ref) + '"' + open + '>' +
       '<summary>' +
@@ -783,6 +831,8 @@
         '</table>' +
         (o.stockConflict ? '<p class="a-o-conflict"><strong>Stock conflict:</strong> this order was paid but there wasn\'t enough stock left, so stock wasn\'t reduced for it. Check you can make it, otherwise refund it in Stripe and contact the customer.</p>' : "") +
         (o.notes ? '<div class="a-o-notes"><h3>Customer notes</h3><p>' + esc(o.notes) + '</p></div>' : "") +
+        emails +
+        tracking +
         status +
       '</div></details></li>';
   }
@@ -806,6 +856,10 @@
     ul.innerHTML = list.map(orderHTML).join("");
   }
 
+  function trackingFrom(box) {
+    return { carrier: box.querySelector('[name="carrier"]').value, number: box.querySelector('[name="number"]').value, url: box.querySelector('[name="url"]').value };
+  }
+
   function initOrders() {
     var ul = $("[data-order-list]");
     // Remember which orders are expanded so a refresh doesn't close them
@@ -815,16 +869,34 @@
     }, true);
 
     ul.addEventListener("change", function (e) {
+      // Tracking details save on their own when a field is changed (no re-render, so typing isn't interrupted)
+      var box = e.target.closest("fieldset[data-tracking]");
+      if (box) {
+        var tref = box.getAttribute("data-tracking");
+        api("orders/" + encodeURIComponent(tref), { method: "PUT", json: { tracking: trackingFrom(box) } }).then(function (r) {
+          for (var j = 0; j < state.orders.length; j++) if (state.orders[j].ref === tref) state.orders[j] = r.order;
+          updateNewCount();
+          toast("Tracking details saved for " + tref + ".");
+        }).catch(function (err) { toast(err.message, true); });
+        return;
+      }
       var sel = e.target.closest("select[data-fulfilment]");
       if (!sel) return;
       var ref = sel.getAttribute("data-fulfilment");
       var order = state.orders.filter(function (o) { return o.ref === ref; })[0];
       var previous = order ? order.fulfilment : "new";
+      var trackBox = ul.querySelector('fieldset[data-tracking="' + ref.replace(/[^A-Za-z0-9-]/g, "") + '"]');
+      var payload = { fulfilment: sel.value };
+      if (trackBox) payload.tracking = trackingFrom(trackBox);
       sel.disabled = true;
-      api("orders/" + encodeURIComponent(ref), { method: "PUT", json: { fulfilment: sel.value } }).then(function (r) {
+      api("orders/" + encodeURIComponent(ref), { method: "PUT", json: payload }).then(function (r) {
         for (var i = 0; i < state.orders.length; i++) if (state.orders[i].ref === ref) state.orders[i] = r.order;
         renderOrders();
-        toast("Order " + ref + " marked as " + fulfilmentLabel(r.order.fulfilment) + ".");
+        var msg = "Order " + ref + " marked as " + fulfilmentLabel(r.order.fulfilment) + ".";
+        var de = (r.order.emails || {}).dispatch;
+        if (r.dispatchEmail === "sent") msg += de && de.test ? " Test dispatch email sent to you." : " Dispatch email sent to the customer.";
+        else if (r.dispatchEmail === "failed") msg += " The dispatch email couldn't be sent yet and will be retried automatically.";
+        toast(msg, r.dispatchEmail === "failed");
       }).catch(function (err) {
         sel.value = previous;
         sel.disabled = false;
@@ -837,6 +909,18 @@
       if (!b) return;
       state.orderFilter = b.getAttribute("data-filter");
       renderOrders();
+    });
+
+    // Sample emails for a made-up order; neither changes anything stored
+    [["[data-test-email]", "emails/test", "Test email"], ["[data-test-dispatch-email]", "emails/test-dispatch", "Test dispatch email"]].forEach(function (t) {
+      $(t[0]).addEventListener("click", function () {
+        var btn = this;
+        busy(btn, true, "Sending…");
+        api(t[1], { method: "POST", json: {} }).then(function (r) {
+          applyEmailMode(r.emailMode);
+          toast(t[2] + " sent to " + r.to + ". Subject: " + r.subject);
+        }).catch(function (err) { toast(err.message, true); }).then(function () { busy(btn, false); });
+      });
     });
 
     $("[data-refresh-orders]").addEventListener("click", function () {

@@ -60,4 +60,28 @@ export const orders = pgTable("orders", {
   refundedAt: timestamp("refunded_at"),
   cancelToken: text("cancel_token"), // lets the customer's own browser release the reservation via Stripe's Back link
   stockConflict: boolean("stock_conflict").notNull().default(false), // paid, but there wasn't enough stock left
+  // Optional tracking details added in the admin and included in the dispatch email
+  trackingCarrier: text("tracking_carrier").notNull().default(""),
+  trackingNumber: text("tracking_number").notNull().default(""),
+  trackingUrl: text("tracking_url").notNull().default(""),
+});
+
+// One row per order email (id = "<order ref>:<kind>"). The row is claimed before
+// sending, so each email goes out at most once even if Stripe repeats an event or
+// two requests arrive together. Failed sends are retried by retry-order-emails.
+// kind: confirmation (to the customer) | owner_copy (to Rogers Made) | dispatch
+// status: sending | sent | failed
+export const orderEmails = pgTable("order_emails", {
+  id: text().primaryKey(),
+  orderId: text("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
+  kind: text().notNull(),
+  recipient: text().notNull().default(""),
+  test: boolean().notNull().default(false), // true when sent from a preview/dev site (redirected to Rogers Made)
+  status: text().notNull().default("sending"),
+  attempts: integer().notNull().default(0),
+  resendId: text("resend_id"),
+  error: text().notNull().default(""),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  sentAt: timestamp("sent_at"),
 });

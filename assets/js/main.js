@@ -281,6 +281,15 @@
       }
     });
 
+    // Legal pages: business details from settings.js, clearly marked until filled in
+    document.querySelectorAll("[data-legal]").forEach(function (el) {
+      var key = el.getAttribute("data-legal");
+      var value = SETTINGS[key] || (key === "returnsAddress" ? SETTINGS.address : "");
+      if (!value) { el.innerHTML = '<span class="legal-tbc">To be confirmed</span>'; return; }
+      if (key === "email") el.innerHTML = '<a href="mailto:' + esc(value) + '">' + esc(value) + "</a>";
+      else el.textContent = value;
+    });
+
     document.querySelectorAll("[data-year]").forEach(function (el) {
       el.textContent = new Date().getFullYear();
     });
@@ -908,6 +917,17 @@
 
     // Back from Stripe after a successful payment
     if (params.get("paid")) {
+      // Ask the server to check the payment with Stripe straight away, so the order is
+      // confirmed (and the confirmation email sent) without waiting for Stripe's webhook
+      if (params.get("t")) {
+        fetch("/api/checkout/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ref: params.get("paid"), token: params.get("t") }),
+          keepalive: true
+        }).catch(function () { /* the webhook or the 2-hour check still confirms it */ });
+        if (window.history && history.replaceState) history.replaceState(null, "", location.pathname + "?paid=" + encodeURIComponent(params.get("paid")));
+      }
       saveBasket([]);
       layout.hidden = true;
       success.querySelector("[data-order-ref]").textContent = params.get("paid").slice(0, 40);
@@ -915,6 +935,10 @@
       success.focus({ preventScroll: true });
       return;
     }
+    // Show the test-card notice only while the server says payments are in Stripe test mode
+    fetch("/api/payment-mode", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (m) {
+      if (m && m.mode === "test") form.querySelectorAll("[data-test-payment]").forEach(function (el) { el.hidden = false; });
+    }).catch(function () {});
     var cancelled = form.querySelector("[data-checkout-cancelled]");
     if (params.get("cancelled") && cancelled) cancelled.hidden = false;
     // Back from Stripe without paying: close that payment page and release the

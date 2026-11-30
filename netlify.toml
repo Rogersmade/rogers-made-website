@@ -26,3 +26,69 @@
     Cache-Control = "no-store"
     X-Frame-Options = "DENY"
     Content-Security-Policy = "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+
+# ---------- Redirects ----------
+
+# One public address: the default netlify.app address goes to the custom domain.
+# (Matches only this exact host, so deploy previews keep working.)
+[[redirects]]
+  from = "https://rogers-made-website.netlify.app/*"
+  to = "https://rogersmade.co.uk/:splat"
+  status = 301
+  force = true
+
+# The site is published from the project folder, so never serve the server code,
+# database files, tests or project files as downloads.
+[[redirects]]
+  from = "/netlify/*"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/db/*"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/tests/*"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/node_modules/*"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/README.md"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/package.json"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/package-lock.json"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/drizzle.config.ts"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/netlify.toml"
+  to = "/404.html"
+  status = 404
+  force = true

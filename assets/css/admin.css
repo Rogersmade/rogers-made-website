@@ -153,6 +153,16 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--g
 .a-o-notes { margin-bottom: 16px; }
 .a-o-notes p { white-space: pre-wrap; color: var(--soft); }
 .a-o-status { max-width: 280px; margin: 0; }
+.a-o-emails { margin-bottom: 16px; }
+.a-o-emails ul { list-style: none; margin: 0; padding: 0; font-size: 14px; color: var(--soft); }
+.a-o-emails li { margin-bottom: 4px; }
+.a-o-email { font-weight: 700; }
+.a-o-email.is-sent { color: var(--ok); }
+.a-o-email.is-failed { color: var(--danger); }
+.a-o-tracking { margin: 0 0 16px; padding: 12px 14px 0; border: 1px solid var(--line); border-radius: 4px; }
+.a-o-tracking legend { padding: 0 6px; font: 700 11px/1.4 Arial, sans-serif; text-transform: uppercase; letter-spacing: .14em; color: var(--gold-light); }
+.a-o-tracking p { margin-bottom: 10px; }
+.a-o-tracking-row { display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 12px; }
 .a-orders-note { margin-top: 14px; }
 .a-o-conflict { margin-bottom: 16px; padding: 12px 14px; border: 1px solid rgba(216, 115, 95, .6); border-radius: 4px; background: rgba(216, 115, 95, .1); color: var(--text); font-size: 14px; }
 .a-o-conflict strong { color: var(--danger); }
@@ -189,4 +199,19 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--g
   .a-o-body { padding: 16px 12px; }
   .a-o-items th, .a-o-items td { padding-left: 6px; padding-right: 6px; }
   .a-o-status { max-width: none; }
+  .a-o-tracking-row { grid-template-columns: 1fr; gap: 0; }
 }
+
+/* Email test mode (shown on every site except the published live one) */
+.a-bar-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.a-test-mode { position: sticky; top: 0; z-index: 5; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin: 0 0 12px; padding: 12px 16px; background: #3a2e1c; border: 2px solid var(--gold); border-radius: 4px; color: var(--text); font-size: 14px; line-height: 1.5; }
+.a-test-mode strong { font-size: 13px; letter-spacing: .16em; color: var(--gold-light); }
+.a-test-mode[hidden] { display: none; }
+.a-test-email-note { margin: 0 0 16px; }
+.a-o-email.is-skipped { color: var(--muted); }
+
+/* Stripe payment mode on the Orders page */
+.a-pay-mode { margin: 0 0 12px; padding: 10px 14px; border-radius: 4px; border: 1px solid var(--line); font-size: 14px; color: var(--text); }
+.a-pay-mode.is-live { border-color: var(--ok); }
+.a-pay-mode.is-test { border-color: var(--gold); }
+.a-pay-mode.is-unavailable { border-color: var(--danger); color: var(--danger); }

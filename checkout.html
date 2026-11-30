@@ -109,10 +109,10 @@
           <div class="payment-placeholder-head">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="1.5"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>
             <strong>Secure card payment</strong>
-            <span class="payment-pill">Test mode</span>
+            <span class="payment-pill" data-test-payment hidden>Test mode</span>
           </div>
           <p>When you continue, you'll be taken to Stripe's secure payment page to pay by card. Your card details are handled by Stripe and never reach this website.</p>
-          <p><strong>Payments are in test mode, so no real money is taken.</strong> To try it, use card number 4242 4242 4242 4242, any future expiry date and any 3-digit security code.</p>
+          <p data-test-payment hidden><strong>Payments are in test mode, so no real money is taken.</strong> To try it, use card number 4242 4242 4242 4242, any future expiry date and any 3-digit security code.</p>
         </div>
       </fieldset>
 
@@ -120,6 +120,7 @@
       <div class="checkout-submit">
         <button class="button" type="submit">Continue to secure payment</button>
         <p class="form-note">You'll review and pay on Stripe's secure checkout page. Your order is confirmed once payment succeeds.</p>
+        <p class="form-note">By paying, you agree to the <a href="/terms">Terms of Sale</a>. Personalised and made-to-order items can't be returned unless they're faulty; other items can be returned within 14 days. See <a href="/delivery-returns">Delivery &amp; Returns</a> and the <a href="/privacy">Privacy Policy</a>.</p>
       </div>
     </form>
 
@@ -133,7 +134,7 @@
     <div class="eyebrow">Payment received</div>
     <h2>Thank you for your order.</h2>
     <p>Your payment for order <strong data-order-ref></strong> was successful and your order has been sent to the Rogers Made workshop.</p>
-    <p>I'll be in touch by email about the details, any personalisation and delivery. Please keep your order reference in case you need to contact me.</p>
+    <p>An order confirmation is on its way to your email. I'll be in touch about any personalisation details, and I'll email you again when your order is dispatched. Please keep your order reference in case you need to contact me.</p>
     <a class="button" href="/shop">Back to the shop</a>
   </div>
 
@@ -180,6 +181,7 @@
   <div class="footer-bottom">
     <div><strong>ROGERS MADE</strong> — Handmade in wood</div>
     <div>&copy; <span data-year>2026</span> Rogers Made. Made with care, in my workshop.</div>
+    <nav class="footer-legal" aria-label="Legal"><a href="/delivery-returns">Delivery &amp; Returns</a><a href="/terms">Terms of Sale</a><a href="/privacy">Privacy</a><a href="/#contact">Contact</a></nav>
   </div>
 </footer>
 
