@@ -6,6 +6,7 @@ import { purgeCache } from "@netlify/cache";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { orders, products } from "../../db/schema.js";
+import { sendPaidOrderEmails } from "./emails.js";
 
 // A pending order normally ends within ~30 minutes (the Stripe session expiry).
 // If one is still pending after this long, Stripe is asked what happened before
@@ -73,6 +74,11 @@ export async function markPaid(session: any) {
   if (paid.totalPence !== session.amount_total) console.warn(`Order ${paid.id}: Stripe total ${session.amount_total} differs from order total ${paid.totalPence}`);
   console.log(`Order ${paid.id} paid; stock updated`);
   try { await purgeCache({ tags: ["shop"] }); } catch (err) { console.error("cache purge failed", err); }
+  // Only here, right after this payment moved the order from pending to paid. Repeated
+  // Stripe events for an already-paid order never start emails. Never throws, so email
+  // problems can't affect the payment.
+  // Stripe's confirmed amount is passed on so the owner copy can flag any mismatch.
+  await sendPaidOrderEmails(paid.id, { pence: typeof session.amount_total === "number" ? session.amount_total : null, currency: session.currency });
   return true;
 }
 

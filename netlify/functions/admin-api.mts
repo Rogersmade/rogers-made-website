@@ -9,6 +9,8 @@ import {
   CATEGORIES, DEFAULT_VIDEO, PHOTO_MAX, PHOTO_TYPES, VIDEO_CHUNK, VIDEO_MAX,
   getVideoSettings, json, listProducts, photoStore, toPublic, videoStore,
 } from "../lib/shared.js";
+import { emailMode, emailStatus, sendDispatchEmail, sendSampleConfirmation, sendSampleDispatch } from "../lib/emails.js";
+import { safeUrl } from "../lib/email-templates.js";
 
 type Admin = { id: string; email: string };
 
@@ -102,7 +104,7 @@ const FULFILMENT = ["new", "processing", "dispatched", "completed"];
 type OrderRow = typeof orders.$inferSelect;
 
 // Shape used by the admin Orders tab (amounts in pounds, like products)
-function toAdminOrder(o: OrderRow) {
+function toAdminOrder(o: OrderRow, emails: Record<string, unknown> = {}) {
   return {
     ref: o.id,
     createdAt: o.createdAt,
@@ -123,8 +125,15 @@ function toAdminOrder(o: OrderRow) {
     refundedAt: o.refundedAt,
     paymentIntentId: o.paymentIntentId,
     stockConflict: o.stockConflict,
+    tracking: { carrier: o.trackingCarrier, number: o.trackingNumber, url: o.trackingUrl },
+    emails, // { confirmation, owner_copy, dispatch } → { status, to, test, sentAt, error }
   };
 }
+
+const withEmails = async (rows: OrderRow[]) => {
+  const map = await emailStatus(rows.map((r) => r.id)).catch((err) => { console.error("email status", err); return new Map(); });
+  return rows.map((r) => toAdminOrder(r, map.get(r.id) || {}));
+};
 
 /* ---------- Handler ---------- */
 
@@ -136,7 +145,7 @@ export default async (req: Request, context: Context) => {
   const method = req.method;
 
   try {
-    if (path === "me" && method === "GET") return json({ email: admin.email });
+    if (path === "me" && method === "GET") return json({ email: admin.email, emailMode: emailMode() });
 
     /* Products */
     if (path === "products" && method === "GET") {
@@ -185,16 +194,55 @@ export default async (req: Request, context: Context) => {
     /* Orders (read-only except the fulfilment status; payment status is set only by the Stripe webhook) */
     if (path === "orders" && method === "GET") {
       const rows = await db.select().from(orders).orderBy(desc(orders.createdAt)).limit(1000);
-      return json({ orders: rows.map(toAdminOrder) });
+      return json({ orders: await withEmails(rows), emailMode: emailMode() });
+    }
+
+    // "Send test email": a sample confirmation for a made-up order, always to the test
+    // inbox with [TEST] in the subject. Touches no order, payment, stock or status.
+    if (path === "emails/test" && method === "POST") {
+      try {
+        const sent = await sendSampleConfirmation();
+        return json({ ok: true, to: sent.to, subject: sent.subject, emailMode: emailMode() });
+      } catch (err: any) {
+        console.error("sample email failed", err?.message || err);
+        return json({ error: `The test email couldn't be sent: ${String(err?.message || err).slice(0, 200)}` }, 502);
+      }
+    }
+
+    // "Send test dispatch email": a sample dispatch notification for the same made-up
+    // order, always to the test inbox with [TEST] in the subject. Touches nothing stored.
+    if (path === "emails/test-dispatch" && method === "POST") {
+      try {
+        const sent = await sendSampleDispatch();
+        return json({ ok: true, to: sent.to, subject: sent.subject, emailMode: emailMode() });
+      } catch (err: any) {
+        console.error("sample dispatch email failed", err?.message || err);
+        return json({ error: `The test dispatch email couldn't be sent: ${String(err?.message || err).slice(0, 200)}` }, 502);
+      }
     }
 
     const orderMatch = /^orders\/([A-Za-z0-9-]{1,40})$/.exec(path);
     if (orderMatch && method === "PUT") {
       const body = await req.json().catch(() => ({}));
-      const fulfilment = str(body?.fulfilment, 20);
-      if (!FULFILMENT.includes(fulfilment)) return json({ error: "Please choose a valid order status." }, 400);
+      const changes: Partial<OrderRow> = {};
+      if (body?.fulfilment !== undefined) {
+        const fulfilment = str(body.fulfilment, 20);
+        if (!FULFILMENT.includes(fulfilment)) return json({ error: "Please choose a valid order status." }, 400);
+        changes.fulfilment = fulfilment;
+        changes.fulfilmentUpdatedAt = new Date();
+      }
+      // Optional tracking details, included in the dispatch email
+      if (body?.tracking && typeof body.tracking === "object") {
+        const url = str(body.tracking.url, 500);
+        if (url && !safeUrl(url)) return json({ error: "The tracking link must start with https://" }, 400);
+        changes.trackingCarrier = str(body.tracking.carrier, 60);
+        changes.trackingNumber = str(body.tracking.number, 80);
+        changes.trackingUrl = url;
+      }
+      if (!Object.keys(changes).length) return json({ error: "Nothing to update." }, 400);
+      const [before] = await db.select({ fulfilment: orders.fulfilment }).from(orders).where(eq(orders.id, orderMatch[1]));
       const [row] = await db.update(orders)
-        .set({ fulfilment, fulfilmentUpdatedAt: new Date() })
+        .set(changes)
         .where(and(eq(orders.id, orderMatch[1]), inArray(orders.status, ["paid", "refunded"])))
         .returning();
       if (!row) {
@@ -203,7 +251,14 @@ export default async (req: Request, context: Context) => {
           ? json({ error: "Only paid orders can be moved through the order stages." }, 409)
           : json({ error: "Order not found." }, 404);
       }
-      return json({ order: toAdminOrder(row) });
+      // Marked Dispatched: email the customer (at most once per order; refunded orders aren't emailed).
+      // A failed email doesn't undo the status change; it is retried automatically.
+      let dispatchEmail: string | null = null;
+      if (changes.fulfilment === "dispatched" && before?.fulfilment !== "dispatched" && row.status === "paid") {
+        dispatchEmail = await sendDispatchEmail(row.id);
+      }
+      const [order] = await withEmails([row]);
+      return json({ order, dispatchEmail });
     }
 
     /* Photo upload (already resized in the browser) */
