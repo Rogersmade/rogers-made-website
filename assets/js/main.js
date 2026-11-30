@@ -917,6 +917,17 @@
 
     // Back from Stripe after a successful payment
     if (params.get("paid")) {
+      // Ask the server to check the payment with Stripe straight away, so the order is
+      // confirmed (and the confirmation email sent) without waiting for Stripe's webhook
+      if (params.get("t")) {
+        fetch("/api/checkout/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ref: params.get("paid"), token: params.get("t") }),
+          keepalive: true
+        }).catch(function () { /* the webhook or the 2-hour check still confirms it */ });
+        if (window.history && history.replaceState) history.replaceState(null, "", location.pathname + "?paid=" + encodeURIComponent(params.get("paid")));
+      }
       saveBasket([]);
       layout.hidden = true;
       success.querySelector("[data-order-ref]").textContent = params.get("paid").slice(0, 40);

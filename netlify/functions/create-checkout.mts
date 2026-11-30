@@ -116,7 +116,7 @@ export default async (req: Request) => {
     mode: "payment",
     client_reference_id: ref,
     customer_email: customer.email,
-    success_url: `${origin}/checkout?paid=${encodeURIComponent(ref)}`,
+    success_url: `${origin}/checkout?paid=${encodeURIComponent(ref)}&t=${cancelToken}`, // the private code lets the page ask the server to confirm with Stripe
     cancel_url: `${origin}/checkout?cancelled=1&ref=${encodeURIComponent(ref)}&t=${cancelToken}`,
     expires_at: String(Math.floor(Date.now() / 1000) + SESSION_MINUTES * 60),
     "payment_method_types[0]": "card", // cards, Apple Pay and Google Pay; no delayed payment methods

@@ -10,6 +10,7 @@ import { keyMode, paymentMode } from "../netlify/lib/orders.ts";
 import createCheckout from "../netlify/functions/create-checkout.mts";
 import stripeWebhook from "../netlify/functions/stripe-webhook.mts";
 import paymentModeApi from "../netlify/functions/payment-mode.mts";
+import checkoutConfirm from "../netlify/functions/checkout-confirm.mts";
 
 const LIVE = { context: "production", published: true, id: "live" };
 const NOT_LIVE: Record<string, unknown> = {
@@ -25,8 +26,20 @@ const TEST_KEY = "rk_test_abc123", LIVE_KEY = "rk_live_abc123", SECRET = "whsec_
 // Stripe stand-in: records Checkout Session creation and returns a session in the key's mode
 let stripeCalls: { key: string }[] = [];
 let n = 0;
+const sessions = new Map<string, any>(); // what Stripe would report for each session
+let emails: { to: string[]; subject: string }[] = [];
 globalThis.fetch = (async (input: any, init: any = {}) => {
   const url = String(input?.url || input);
+  const get = /^https:\/\/api\.stripe\.com\/v1\/checkout\/sessions\/([^/?]+)$/.exec(url);
+  if (get && (init.method || "GET") === "GET") {
+    const found = sessions.get(decodeURIComponent(get[1]));
+    return found ? new Response(JSON.stringify(found), { status: 200 }) : new Response("{}", { status: 404 });
+  }
+  if (url === "https://api.resend.com/emails") {
+    const b = JSON.parse(init.body);
+    emails.push({ to: b.to, subject: b.subject });
+    return new Response(JSON.stringify({ id: "email_" + emails.length }), { status: 200 });
+  }
   if (url === "https://api.stripe.com/v1/checkout/sessions" && init.method === "POST") {
     const key = String(init.headers.Authorization).replace("Bearer ", "");
     stripeCalls.push({ key });
@@ -49,7 +62,7 @@ function signed(event: unknown) {
 }
 
 let initialStock = 0;
-beforeEach(async () => { stripeCalls = []; process.env.ROGERS_STRIPE_WEBHOOK_SECRET = SECRET; initialStock = await stock(); });
+beforeEach(async () => { stripeCalls = []; emails = []; sessions.clear(); process.env.ROGERS_STRIPE_WEBHOOK_SECRET = SECRET; process.env.RESEND_API_KEY = "re_test_only"; initialStock = await stock(); });
 afterEach(async () => {
   delete process.env.ROGERS_STRIPE_SECRET_KEY;
   await client.exec("truncate order_emails, orders");
@@ -133,5 +146,91 @@ describe("checkout and webhook on the live site with a live key", () => {
     runAs(LIVE);
     assert.equal((await startCheckout()).status, 503);
     assert.equal((await (await paymentModeApi()).json()).mode, "unavailable");
+  });
+});
+
+/* ---------- Returning from Stripe: the page asks the server to confirm with Stripe ---------- */
+
+describe("payment confirmed when the customer returns from Stripe", () => {
+  async function pendingCheckout() {
+    const { ref } = await (await startCheckout()).json();
+    const [o] = (await client.query("select stripe_session_id, cancel_token from orders where id = $1", [ref])).rows;
+    return { ref, sessionId: o.stripe_session_id as string, token: o.cancel_token as string };
+  }
+  const confirm = (ref: string, token: string) => checkoutConfirm(new Request("https://site.example/api/checkout/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, token }) }));
+  const paidSession = (id: string, ref: string, live = false) => ({ id, metadata: { order_ref: ref }, payment_intent: "pi_3Return123456", amount_total: 2995, currency: "gbp", payment_status: "paid", status: "complete", livemode: live });
+
+  test("deploy preview: Stripe says paid → order paid, stock reduced once, both [TEST] emails sent only to the owner inbox", async () => {
+    runAs(NOT_LIVE["deploy preview"]);
+    process.env.ROGERS_STRIPE_SECRET_KEY = TEST_KEY;
+    const c = await pendingCheckout();
+    sessions.set(c.sessionId, paidSession(c.sessionId, c.ref));
+    const res = await confirm(c.ref, c.token);
+    assert.deepEqual(await res.json(), { ok: true, status: "paid" });
+    assert.equal((await client.query("select status from orders where id = $1", [c.ref])).rows[0].status, "paid");
+    assert.equal(await stock(), initialStock - 1);
+    assert.equal(emails.length, 2);
+    for (const e of emails) { assert.deepEqual(e.to, ["rogersrestore43@outlook.com"]); assert.match(e.subject, /^\[TEST\] /); }
+    assert.ok(emails.some((e) => e.subject.includes("New paid order")), "owner notification");
+
+    // Returning again (refresh), or Stripe's webhook arriving later, changes nothing and sends nothing
+    assert.deepEqual(await (await confirm(c.ref, c.token)).json(), { ok: true, status: "paid" });
+    const event = { id: "evt_r", type: "checkout.session.completed", livemode: false, data: { object: paidSession(c.sessionId, c.ref) } };
+    assert.equal((await stripeWebhook(signed(event))).status, 200);
+    assert.equal(await stock(), initialStock - 1);
+    assert.equal(emails.length, 2);
+  });
+
+  test("live site: confirms a live payment and emails the real customer and the owner", async () => {
+    runAs(LIVE);
+    process.env.ROGERS_STRIPE_SECRET_KEY = LIVE_KEY;
+    const c = await pendingCheckout();
+    sessions.set(c.sessionId, paidSession(c.sessionId, c.ref, true));
+    assert.equal((await (await confirm(c.ref, c.token)).json()).status, "paid");
+    assert.deepEqual(emails.map((e) => e.to[0]).sort(), ["rogersrestore43@outlook.com", "test@example.com"]);
+    for (const e of emails) assert.ok(!e.subject.startsWith("[TEST]"));
+  });
+
+  test("Stripe says not paid yet → order stays pending, nothing sent", async () => {
+    runAs(NOT_LIVE["deploy preview"]);
+    process.env.ROGERS_STRIPE_SECRET_KEY = TEST_KEY;
+    const c = await pendingCheckout();
+    sessions.set(c.sessionId, { ...paidSession(c.sessionId, c.ref), payment_status: "unpaid", status: "open" });
+    assert.equal((await (await confirm(c.ref, c.token)).json()).status, "pending");
+    assert.equal((await client.query("select status from orders where id = $1", [c.ref])).rows[0].status, "pending");
+    assert.equal(await stock(), initialStock);
+    assert.equal(emails.length, 0);
+  });
+
+  test("a wrong or missing private code is refused and nothing changes; the browser can't mark anything paid", async () => {
+    runAs(NOT_LIVE["deploy preview"]);
+    process.env.ROGERS_STRIPE_SECRET_KEY = TEST_KEY;
+    const c = await pendingCheckout();
+    sessions.set(c.sessionId, paidSession(c.sessionId, c.ref));
+    assert.equal((await confirm(c.ref, "0".repeat(32))).status, 404);
+    assert.equal((await confirm(c.ref, "")).status, 400);
+    assert.equal((await confirm("RM-NOPE-0000", c.token)).status, 404);
+    assert.equal((await client.query("select status from orders where id = $1", [c.ref])).rows[0].status, "pending");
+    assert.equal(emails.length, 0);
+  });
+
+  test("a session from the other Stripe mode is never accepted", async () => {
+    runAs(NOT_LIVE["deploy preview"]);
+    process.env.ROGERS_STRIPE_SECRET_KEY = TEST_KEY;
+    const c = await pendingCheckout();
+    sessions.set(c.sessionId, paidSession(c.sessionId, c.ref, true)); // claims to be live
+    assert.equal((await (await confirm(c.ref, c.token)).json()).status, "pending");
+    assert.equal(emails.length, 0);
+  });
+
+  test("the Stripe return link carries the private code so the page can confirm", async () => {
+    runAs(NOT_LIVE["deploy preview"]);
+    process.env.ROGERS_STRIPE_SECRET_KEY = TEST_KEY;
+    let form = "";
+    const prev = globalThis.fetch;
+    globalThis.fetch = (async (input: any, init: any = {}) => { if (String(input) === "https://api.stripe.com/v1/checkout/sessions") form = String(init.body); return prev(input, init); }) as typeof fetch;
+    try { await startCheckout(); } finally { globalThis.fetch = prev; }
+    const success = new URLSearchParams(form).get("success_url") || "";
+    assert.match(success, /\/checkout\?paid=RM-[A-Z0-9-]+&t=[a-f0-9]{32}$/);
   });
 });
