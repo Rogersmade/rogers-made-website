@@ -719,10 +719,24 @@
     if (mode && mode.testRecipient) $$("[data-test-recipient]").forEach(function (el) { el.textContent = mode.testRecipient; });
   }
 
+  // Which Stripe mode checkout is using, from the server
+  function applyPaymentMode(mode) {
+    var el = $("[data-payment-mode]");
+    var text = {
+      test: "Payments: Stripe TEST mode. No real money is taken; customers pay with test cards.",
+      live: "Payments: LIVE. Customers are charged real money.",
+      unavailable: "Payments: unavailable. Checkout can't start: the Stripe key is missing or invalid (live keys only work on the live site)."
+    }[mode];
+    el.hidden = !text;
+    el.textContent = text || "";
+    el.className = "a-pay-mode is-" + (mode || "unknown");
+  }
+
   function loadOrders() {
     return api("orders").then(function (data) {
       state.orders = data.orders || [];
       applyEmailMode(data.emailMode);
+      applyPaymentMode(data.paymentMode);
       renderOrders();
     });
   }

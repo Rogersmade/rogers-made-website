@@ -9,6 +9,7 @@ import {
   CATEGORIES, DEFAULT_VIDEO, PHOTO_MAX, PHOTO_TYPES, VIDEO_CHUNK, VIDEO_MAX,
   getVideoSettings, json, listProducts, photoStore, toPublic, videoStore,
 } from "../lib/shared.js";
+import { paymentMode } from "../lib/orders.js";
 import { emailMode, emailStatus, sendDispatchEmail, sendSampleConfirmation, sendSampleDispatch } from "../lib/emails.js";
 import { safeUrl } from "../lib/email-templates.js";
 
@@ -194,7 +195,7 @@ export default async (req: Request, context: Context) => {
     /* Orders (read-only except the fulfilment status; payment status is set only by the Stripe webhook) */
     if (path === "orders" && method === "GET") {
       const rows = await db.select().from(orders).orderBy(desc(orders.createdAt)).limit(1000);
-      return json({ orders: await withEmails(rows), emailMode: emailMode() });
+      return json({ orders: await withEmails(rows), emailMode: emailMode(), paymentMode: paymentMode() || "unavailable" });
     }
 
     // "Send test email": a sample confirmation for a made-up order, always to the test

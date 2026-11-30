@@ -1,0 +1,8 @@
+User-agent: *
+Disallow: /admin/
+Disallow: /api/
+Disallow: /basket
+Disallow: /checkout
+Disallow: /thank-you
+
+Sitemap: https://rogersmade.co.uk/sitemap.xml

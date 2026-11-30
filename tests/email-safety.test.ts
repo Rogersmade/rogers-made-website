@@ -302,7 +302,7 @@ describe("signed Stripe webhook → payment confirmed → owner notification", (
     const sig = createHmac("sha256", secret).update(`${t}.${raw}`).digest("hex");
     return new Request("https://preview.example/api/stripe-webhook", { method: "POST", headers: { "stripe-signature": `t=${t},v1=${sig}` }, body: raw });
   }
-  beforeEach(() => { process.env.ROGERS_STRIPE_WEBHOOK_SECRET = SECRET; });
+  beforeEach(() => { process.env.ROGERS_STRIPE_WEBHOOK_SECRET = SECRET; process.env.ROGERS_STRIPE_SECRET_KEY = "rk_test_notarealkey"; });
   afterEach(() => { delete process.env.ROGERS_STRIPE_WEBHOOK_SECRET; });
 
   test("preview: a verified event marks the order paid once and sends the owner notification only to the owner inbox", async () => {

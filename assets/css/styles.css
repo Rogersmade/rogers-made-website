@@ -2709,3 +2709,27 @@ body.viewer-open { overflow: hidden; }
 @media (pointer: coarse) {
   .video-banner-sound { width: 42px; height: 42px; }
 }
+
+/* ---------- Legal pages (terms, privacy, delivery & returns) ---------- */
+
+.legal { max-width: 760px; margin: 0 auto; padding: 10px 7% 90px; box-sizing: content-box; color: var(--text-soft); font-size: 16px; line-height: 1.75; }
+.legal h2 { margin: 42px 0 12px; font-size: 20px; font-weight: normal; letter-spacing: .04em; color: var(--text); }
+.legal p { margin: 0 0 14px; }
+.legal ul { margin: 0 0 16px; padding-left: 20px; }
+.legal li { margin-bottom: 8px; }
+.legal strong { color: var(--text); font-weight: normal; }
+.legal a { color: var(--gold-light); text-underline-offset: 3px; }
+.legal-updated { font-size: 13px; color: var(--muted); }
+.legal-details { list-style: none; padding: 16px 18px !important; border: 1px solid rgba(196, 154, 108, .25); border-radius: 4px; }
+.legal-details li { margin-bottom: 4px; overflow-wrap: anywhere; }
+.legal-tbc { display: inline-block; padding: 0 8px; border: 1px dashed var(--gold); border-radius: 3px; color: var(--gold-light); font-size: 14px; }
+@media (max-width: 600px) {
+  .legal { font-size: 15px; padding-bottom: 60px; }
+  .legal h2 { margin-top: 32px; font-size: 18px; }
+}
+
+/* Legal links in every footer */
+.footer-legal { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; }
+.footer-legal a { color: var(--text-soft); text-decoration: none; }
+.footer-legal a:hover, .footer-legal a:focus-visible { color: var(--gold-light); text-decoration: underline; }
+.form-note a { color: var(--gold-light); }

@@ -7,6 +7,7 @@ import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { orders, products } from "../../db/schema.js";
 import { sendPaidOrderEmails } from "./emails.js";
+import { isLiveSite } from "./deploy.js";
 
 // A pending order normally ends within ~30 minutes (the Stripe session expiry).
 // If one is still pending after this long, Stripe is asked what happened before
@@ -17,10 +18,26 @@ export const SESSION_MINUTES = 31; // Stripe requires at least 30 minutes
 export const stripeKey = () => process.env.ROGERS_STRIPE_SECRET_KEY || "";
 export const isTestKey = (key: string) => /^(rk|sk)_test_/.test(key);
 
+// Payment mode comes from the Stripe key that's configured:
+// - a test key (rk_test_/sk_test_) works everywhere and never takes real money;
+// - a live key (rk_live_/sk_live_) works ONLY on the published live site. Deploy
+//   previews, branch deploys and local development refuse it, so a preview can never
+//   take a real payment even if a live key is accidentally made available to it.
+// null means payments are unavailable (no key, unknown key, or live key off the live site).
+export type PaymentMode = "test" | "live";
+export const keyMode = (key: string): PaymentMode | null =>
+  /^(rk|sk)_test_[A-Za-z0-9_]+$/.test(key) ? "test" : /^(rk|sk)_live_[A-Za-z0-9_]+$/.test(key) ? "live" : null;
+export function paymentMode(): PaymentMode | null {
+  const mode = keyMode(stripeKey());
+  return mode === "live" && !isLiveSite() ? null : mode;
+}
+// Stripe objects (sessions, events) must be from the same mode as this site
+export const sameMode = (obj: any) => { const m = paymentMode(); return !!m && Boolean(obj?.livemode) === (m === "live"); };
+
 // Minimal Stripe API call (form-encoded; no SDK needed). Throws on any error.
 export async function stripe(method: "GET" | "POST", path: string, form?: URLSearchParams) {
   const key = stripeKey();
-  if (!isTestKey(key)) throw new Error("Stripe test key missing or not a test-mode key");
+  if (!paymentMode()) throw new Error("Stripe key missing or invalid, or a live key outside the live site");
   const res = await fetch(`https://api.stripe.com/v1/${path}`, {
     method,
     headers: { Authorization: `Bearer ${key}`, ...(form ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) },
@@ -105,7 +122,7 @@ export async function expireSession(sessionId: string) {
 
 // Apply Stripe's view of a session to its order. Returns true if the reservation was released.
 async function applySession(session: any) {
-  if (session?.livemode) return false; // test mode only
+  if (!sameMode(session)) return false; // never act on a session from the other mode
   if (session?.payment_status === "paid") { await markPaid(session); return false; }
   if (session?.status === "open") session = await expireSession(session.id);
   if (session?.status === "expired" && session?.payment_status !== "paid") return markUnpaid(session.id, "expired");

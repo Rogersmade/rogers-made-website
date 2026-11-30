@@ -281,6 +281,15 @@
       }
     });
 
+    // Legal pages: business details from settings.js, clearly marked until filled in
+    document.querySelectorAll("[data-legal]").forEach(function (el) {
+      var key = el.getAttribute("data-legal");
+      var value = SETTINGS[key] || (key === "returnsAddress" ? SETTINGS.address : "");
+      if (!value) { el.innerHTML = '<span class="legal-tbc">To be confirmed</span>'; return; }
+      if (key === "email") el.innerHTML = '<a href="mailto:' + esc(value) + '">' + esc(value) + "</a>";
+      else el.textContent = value;
+    });
+
     document.querySelectorAll("[data-year]").forEach(function (el) {
       el.textContent = new Date().getFullYear();
     });
@@ -915,6 +924,10 @@
       success.focus({ preventScroll: true });
       return;
     }
+    // Show the test-card notice only while the server says payments are in Stripe test mode
+    fetch("/api/payment-mode", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (m) {
+      if (m && m.mode === "test") form.querySelectorAll("[data-test-payment]").forEach(function (el) { el.hidden = false; });
+    }).catch(function () {});
     var cancelled = form.querySelector("[data-checkout-cancelled]");
     if (params.get("cancelled") && cancelled) cancelled.hidden = false;
     // Back from Stripe without paying: close that payment page and release the

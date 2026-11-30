@@ -209,3 +209,9 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--g
 .a-test-mode[hidden] { display: none; }
 .a-test-email-note { margin: 0 0 16px; }
 .a-o-email.is-skipped { color: var(--muted); }
+
+/* Stripe payment mode on the Orders page */
+.a-pay-mode { margin: 0 0 12px; padding: 10px 14px; border-radius: 4px; border: 1px solid var(--line); font-size: 14px; color: var(--text); }
+.a-pay-mode.is-live { border-color: var(--ok); }
+.a-pay-mode.is-test { border-color: var(--gold); }
+.a-pay-mode.is-unavailable { border-color: var(--danger); color: var(--danger); }
