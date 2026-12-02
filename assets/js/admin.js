@@ -737,6 +737,7 @@
       state.orders = data.orders || [];
       applyEmailMode(data.emailMode);
       applyPaymentMode(data.paymentMode);
+      $("[data-customer-hidden]").hidden = data.customerDetailsHidden !== true;
       renderOrders();
     });
   }
@@ -809,17 +810,20 @@
     return '<li class="a-order' + (paid ? "" : " is-unpaid") + '"><details data-order="' + esc(o.ref) + '"' + open + '>' +
       '<summary>' +
         '<span class="a-o-ref"><strong>' + esc(o.ref) + '</strong><span>' + esc(when(o.createdAt)) + '</span></span>' +
-        '<span class="a-o-who"><strong>' + esc(o.customerName) + '</strong><span>' + count + (count === 1 ? " item" : " items") + '</span></span>' +
+        '<span class="a-o-who"><strong>' + (o.customerHidden ? '<span class="a-muted">Customer hidden</span>' : esc(o.customerName)) + '</strong><span>' + count + (count === 1 ? " item" : " items") + '</span></span>' +
         '<span class="a-o-total">' + (o.stockConflict ? '<span class="a-o-flag" title="Stock conflict">!</span> ' : "") + pounds(o.total) + '</span>' +
         '<span class="a-badge a-o-pay ' + pay.cls + '">' + esc(pay.label) + '</span>' +
         '<span class="a-badge a-badge-stage' + (paid ? " is-" + esc(o.fulfilment) : " is-none") + '">' + (paid ? esc(fulfilmentLabel(o.fulfilment)) : "—") + '</span>' +
       '</summary>' +
       '<div class="a-o-body">' +
         '<div class="a-o-grid">' +
-          '<div><h3>Customer</h3><p>' + esc(o.customerName) + '</p>' +
-            '<p><a class="a-link" href="mailto:' + esc(o.email) + '">' + esc(o.email) + '</a></p>' +
-            '<p>' + (o.phone ? '<a class="a-link" href="tel:' + esc(o.phone.replace(/[^\d+]/g, "")) + '">' + esc(o.phone) + '</a>' : '<span class="a-muted">No phone number given</span>') + '</p></div>' +
-          '<div><h3>Delivery address</h3><p>' + addressLines(o.address).map(esc).join("<br>") + '</p></div>' +
+          (o.customerHidden
+            ? '<div><h3>Customer</h3><p class="a-muted">Customer details are hidden on previews.</p></div>' +
+              '<div><h3>Delivery address</h3><p class="a-muted">Hidden on previews.</p></div>'
+            : '<div><h3>Customer</h3><p>' + esc(o.customerName) + '</p>' +
+                '<p><a class="a-link" href="mailto:' + esc(o.email) + '">' + esc(o.email) + '</a></p>' +
+                '<p>' + (o.phone ? '<a class="a-link" href="tel:' + esc(o.phone.replace(/[^\d+]/g, "")) + '">' + esc(o.phone) + '</a>' : '<span class="a-muted">No phone number given</span>') + '</p></div>' +
+              '<div><h3>Delivery address</h3><p>' + addressLines(o.address).map(esc).join("<br>") + '</p></div>') +
           '<div><h3>Payment</h3><p><span class="a-badge ' + pay.cls + '">' + esc(pay.label) + '</span></p><p class="a-small a-muted">' + esc(paymentNote(o)) + '</p>' +
             (o.paymentIntentId ? '<p class="a-small a-muted">Stripe payment: <code>' + esc(o.paymentIntentId) + '</code></p>' : "") + '</div>' +
         '</div>' +
