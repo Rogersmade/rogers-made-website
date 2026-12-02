@@ -12,6 +12,7 @@ import {
 import { paymentMode } from "../lib/orders.js";
 import { emailMode, emailStatus, sendDispatchEmail, sendSampleConfirmation, sendSampleDispatch } from "../lib/emails.js";
 import { safeUrl } from "../lib/email-templates.js";
+import { isLiveSite } from "../lib/deploy.js";
 
 type Admin = { id: string; email: string };
 
@@ -151,9 +152,42 @@ function toAdminOrder(o: OrderRow, emails: Record<string, unknown> = {}) {
   };
 }
 
+// Customer details are only ever sent to the admin from the published live site.
+// Every other deploy (deploy previews, branch deploys, older production deploys,
+// local development) runs on a copy of the live database that still holds real
+// customers' details, so it gets this shape instead. It's an allow-list: only the
+// fields named here leave the API, so any customer field added later stays hidden
+// off the live site. Left out: name, email, phone, address, notes, personalisation
+// notes, the Stripe payment reference, and each email's recipient and error text.
+function toHiddenOrder(o: OrderRow, emails: Record<string, any> = {}) {
+  return {
+    ref: o.id,
+    createdAt: o.createdAt,
+    paidAt: o.paidAt,
+    payment: o.status,
+    fulfilment: o.fulfilment,
+    fulfilmentUpdatedAt: o.fulfilmentUpdatedAt,
+    items: o.items.map((i) => ({ id: i.id, name: i.name, qty: i.qty, unit: i.unitPence / 100, note: "" })),
+    subtotal: o.subtotalPence / 100,
+    delivery: o.deliveryPence / 100,
+    total: o.totalPence / 100,
+    refunded: o.refundedPence / 100,
+    refundedAt: o.refundedAt,
+    stockConflict: o.stockConflict,
+    tracking: { carrier: o.trackingCarrier, number: o.trackingNumber, url: o.trackingUrl },
+    emails: Object.fromEntries(Object.entries(emails).map(([kind, e]) => [kind, { status: e?.status, test: e?.test, sentAt: e?.sentAt }])),
+    customerHidden: true,
+  };
+}
+
+// Decided from where this code is running (never from the request or a setting).
+// If the live site can't be confirmed, details are hidden.
+const showCustomerDetails = () => isLiveSite();
+
 const withEmails = async (rows: OrderRow[]) => {
+  const show = showCustomerDetails();
   const map = await emailStatus(rows.map((r) => r.id)).catch((err) => { console.error("email status", err); return new Map(); });
-  return rows.map((r) => toAdminOrder(r, map.get(r.id) || {}));
+  return rows.map((r) => (show ? toAdminOrder(r, map.get(r.id) || {}) : toHiddenOrder(r, map.get(r.id) || {})));
 };
 
 /* ---------- Handler ---------- */
@@ -215,7 +249,7 @@ export default async (req: Request, context: Context) => {
     /* Orders (read-only except the fulfilment status; payment status is set only by the Stripe webhook) */
     if (path === "orders" && method === "GET") {
       const rows = await db.select().from(orders).orderBy(desc(orders.createdAt)).limit(1000);
-      return json({ orders: await withEmails(rows), emailMode: emailMode(), paymentMode: paymentMode() || "unavailable" });
+      return json({ orders: await withEmails(rows), customerDetailsHidden: !showCustomerDetails(), emailMode: emailMode(), paymentMode: paymentMode() || "unavailable" });
     }
 
     // "Send test email": a sample confirmation for a made-up order, always to the test
