@@ -15,18 +15,38 @@ import { safeUrl } from "../lib/email-templates.js";
 
 type Admin = { id: string; email: string };
 
+// Where the login token is checked: the site's main public address (rogersmade.co.uk),
+// falling back to the address of this request only if Netlify doesn't supply it.
+// Every deploy of this site (live, previews, branch deploys) shares one Netlify
+// Identity, so exactly the same tokens are accepted either way. Checking at the main
+// address matters on private deploy previews: their visitor protection stops a
+// request made from here (it can't carry the visitor's preview session), so asking
+// the preview's own address would refuse every valid login as "expired".
+function identityOrigin(req: Request, context?: Pick<Context, "site">) {
+  try {
+    const main = new URL(String(context?.site?.url || ""));
+    if (main.protocol === "https:") return main.origin;
+  } catch { /* not supplied or not a URL: use this request's address */ }
+  return new URL(req.url).origin;
+}
+
 // Checks the login token with Netlify Identity and requires the admin role
-async function authorise(req: Request): Promise<Admin | Response> {
+async function authorise(req: Request, context?: Pick<Context, "site">): Promise<Admin | Response> {
   const auth = req.headers.get("authorization") || "";
   if (!/^Bearer [\w.-]+$/.test(auth)) return json({ error: "Please log in." }, 401);
-  const origin = new URL(req.url).origin;
+  const origin = identityOrigin(req, context);
   let res: Response;
   try {
     res = await fetch(`${origin}/.netlify/identity/user`, { headers: { Authorization: auth } });
   } catch {
     return json({ error: "Login service unavailable. Please try again." }, 503);
   }
-  if (!res.ok) return json({ error: "Your login has expired. Please log in again." }, 401);
+  if (!res.ok) {
+    // Identity answers with JSON; anything else (e.g. a site-protection login page) means
+    // the check never reached Identity. Logged so it's easy to spot; still refused.
+    if (!(res.headers.get("content-type") || "").includes("json")) console.error(`Admin login check at ${origin} didn't reach Netlify Identity (HTTP ${res.status})`);
+    return json({ error: "Your login has expired. Please log in again." }, 401);
+  }
   const user = await res.json();
   const roles: string[] = user?.app_metadata?.roles || [];
   if (!roles.includes("admin")) return json({ error: "This account does not have admin access." }, 403);
@@ -139,7 +159,7 @@ const withEmails = async (rows: OrderRow[]) => {
 /* ---------- Handler ---------- */
 
 export default async (req: Request, context: Context) => {
-  const admin = await authorise(req);
+  const admin = await authorise(req, context);
   if (admin instanceof Response) return admin;
 
   const path = new URL(req.url).pathname.replace(/^\/api\/admin\/?/, "").replace(/\/$/, "");

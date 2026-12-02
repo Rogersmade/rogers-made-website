@@ -53,7 +53,7 @@ const PRODUCT = "christmas-led-lamp";
 const stock = async () => (await client.query<{ stock: number }>("select stock from products where id = $1", [PRODUCT])).rows[0].stock;
 const orderCount = async () => Number((await client.query("select count(*) from orders")).rows[0].count);
 const startCheckout = () => createCheckout(new Request("https://site.example/api/checkout", {
-  method: "POST", headers: { "Content-Type": "application/json" },
+  method: "POST", headers: { "Content-Type": "application/json", Origin: "https://rogersmade.co.uk" }, // as sent by the checkout page
   body: JSON.stringify({ customer: { name: "Test Person", email: "test@example.com", line1: "1 Test Street", town: "Testville", postcode: "TE1 1ST" }, items: [{ id: PRODUCT, qty: 1 }] }),
 }));
 function signed(event: unknown) {
