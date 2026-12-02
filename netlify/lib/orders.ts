@@ -3,7 +3,7 @@
 // simultaneous events can only ever apply once: the database row lock makes the
 // second caller wait, then it finds the order already changed and does nothing.
 import { purgeCache } from "@netlify/cache";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { orders, products } from "../../db/schema.js";
 import { sendPaidOrderEmails } from "./emails.js";
@@ -120,6 +120,21 @@ export async function expireSession(sessionId: string) {
   }
 }
 
+// The customer is retrying checkout and has proved (with the private order code) that
+// an earlier pending checkout is theirs. Close that Stripe session and release its
+// reservation, but only once Stripe confirms it ended unpaid. Returns:
+// - "paid":     Stripe says it was paid; the order is confirmed and nothing is released
+// - "released": the session is closed and its reservation released
+// - "held":     anything else (still processing, other Stripe mode, unclear): keep holding
+// Throws if Stripe can't be reached; the caller keeps the reservation in that case too.
+export async function releaseOwnCheckout(sessionId: string): Promise<"paid" | "released" | "held"> {
+  const session = await expireSession(sessionId);
+  if (!sameMode(session)) return "held";
+  if (session?.payment_status === "paid") { await markPaid(session); return "paid"; }
+  if (session?.status === "expired") return (await markUnpaid(session.id, "expired")) ? "released" : "held";
+  return "held";
+}
+
 // Apply Stripe's view of a session to its order. Returns true if the reservation was released.
 async function applySession(session: any) {
   if (!sameMode(session)) return false; // never act on a session from the other mode
@@ -132,10 +147,14 @@ async function applySession(session: any) {
 // Safety net for reservations still pending after STALE_AFTER_MS (e.g. a missed
 // Stripe "expired" event). Each one is checked with Stripe first; anything Stripe
 // can't confirm as unpaid keeps holding its stock.
-export async function resolveStaleReservations() {
+// Runs from the scheduled release-stale-reservations function (every 15 minutes) and,
+// only where Netlify doesn't run scheduled functions (deploy previews, branch deploys,
+// local development), at the start of a checkout. Returns how many orders it checked.
+export async function resolveStaleReservations(limit = 10) {
   const cutoff = new Date(Date.now() - STALE_AFTER_MS);
   const stale = await db.select({ id: orders.id, stripeSessionId: orders.stripeSessionId, createdAt: orders.createdAt })
-    .from(orders).where(and(eq(orders.status, "pending"), sql`${orders.createdAt} < ${cutoff}`)).limit(10);
+    .from(orders).where(and(eq(orders.status, "pending"), sql`${orders.createdAt} < ${cutoff}`))
+    .orderBy(asc(orders.createdAt)).limit(limit);
   for (const o of stale) {
     try {
       if (o.stripeSessionId) {
@@ -158,4 +177,5 @@ export async function resolveStaleReservations() {
       console.error(`Could not check stale order ${o.id} with Stripe; keeping its reservation`, err);
     }
   }
+  return stale.length;
 }

@@ -915,8 +915,25 @@
     var submit = form.querySelector('[type="submit"]');
     var params = new URLSearchParams(location.search);
 
+    // The customer's latest checkout (reference + private code), kept in this browser so
+    // a retry can replace it instead of reserving the same items a second time
+    var LAST_KEY = "rogersmade-last-checkout";
+    function lastCheckout() {
+      try {
+        var v = JSON.parse(localStorage.getItem(LAST_KEY));
+        if (v && v.ref && v.token && Date.now() - v.at < 3 * 60 * 60 * 1000) return { ref: v.ref, token: v.token };
+      } catch (e) { /* storage unavailable */ }
+      forgetCheckout();
+      return null;
+    }
+    function rememberCheckout(ref, token) {
+      try { localStorage.setItem(LAST_KEY, JSON.stringify({ ref: ref, token: token, at: Date.now() })); } catch (e) { /* storage unavailable */ }
+    }
+    function forgetCheckout() { try { localStorage.removeItem(LAST_KEY); } catch (e) { /* storage unavailable */ } }
+
     // Back from Stripe after a successful payment
     if (params.get("paid")) {
+      forgetCheckout();
       // Ask the server to check the payment with Stripe straight away, so the order is
       // confirmed (and the confirmation email sent) without waiting for Stripe's webhook
       if (params.get("t")) {
@@ -950,7 +967,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ref: params.get("ref"), token: params.get("t") }),
         keepalive: true
-      }).catch(function () { /* the reservation still ends when Stripe expires the session */ });
+      }).then(function () { forgetCheckout(); }).catch(function () { /* the reservation still ends when Stripe expires the session */ });
       if (window.history && history.replaceState) history.replaceState(null, "", location.pathname + "?cancelled=1");
     }
 
@@ -1020,6 +1037,8 @@
       };
 
       released.then(function () {
+        var previous = lastCheckout();
+        if (previous) payload.previous = previous;
         return fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1027,7 +1046,13 @@
       })
         .then(function (res) {
           return res.json().catch(function () { return {}; }).then(function (data) {
+            if (data.previousPaid) forgetCheckout();
+            // Too many attempts in a short time (Netlify's rate limit sends no message of its own)
+            if (res.status === 429 && !data.error) {
+              throw new Error("You've tried to check out several times in a short space of time. Please wait a minute, then try again. Your basket is saved.");
+            }
             if (!res.ok || !data.url) throw new Error(data.error || "");
+            if (data.ref && data.token) rememberCheckout(data.ref, data.token);
             location.href = data.url;
           });
         })
