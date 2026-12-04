@@ -582,11 +582,6 @@
     }, { once: true });
   }
 
-  function uuid() {
-    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
-    return "v" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
-  }
-
   function publishVideo() {
     var file = preview.file;
     if (!file) return;
@@ -600,7 +595,7 @@
     bar.hidden = false;
     fill.style.width = "0%";
 
-    var id = uuid().toLowerCase();
+    var id = null; // picked by the server when the upload starts
     var chunks = Math.ceil(file.size / VIDEO_CHUNK);
     var done = 0;
     var posterSrc = null;
@@ -617,7 +612,7 @@
       });
     }
 
-    var chain = Promise.resolve();
+    var chain = api("video/upload", { method: "POST" }).then(function (r) { id = r.uploadId; });
     if (preview.poster) {
       chain = chain.then(function () {
         return api("photos", { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: preview.poster })

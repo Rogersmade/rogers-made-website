@@ -7,8 +7,9 @@ import { db } from "../../db/index.js";
 import { orders, products, siteSettings } from "../../db/schema.js";
 import {
   CATEGORIES, DEFAULT_VIDEO, PHOTO_MAX, PHOTO_TYPES, VIDEO_CHUNK, VIDEO_MAX,
-  getVideoSettings, json, listProducts, photoStore, toPublic, videoStore,
+  getVideoSettings, json, listProducts, toPublic,
 } from "../lib/shared.js";
+import { READ_ONLY_MESSAGE, deletableStore, writableStore } from "../lib/file-storage.js";
 import { paymentMode } from "../lib/orders.js";
 import { emailMode, emailStatus, sendDispatchEmail, sendSampleConfirmation, sendSampleDispatch } from "../lib/emails.js";
 import { safeUrl } from "../lib/email-templates.js";
@@ -54,8 +55,14 @@ async function authorise(req: Request, context?: Pick<Context, "site">): Promise
   return { id: user.id, email: user.email };
 }
 
-// Only delete stored files from the live site, so test previews can't remove live photos
-const canDeleteFiles = (context: Context) => context.deploy?.context === "production";
+// Uploads the server has started have IDs of this shape (the browser never picks one)
+const UPLOAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// Removes uploaded photos, only ever on the live site (see file-storage.ts)
+async function deletePhotos(keys: string[]) {
+  const store = deletableStore("product-photos");
+  if (store) await Promise.all(keys.map((k) => store.delete(k)));
+}
 
 async function refreshShop() {
   try { await purgeCache({ tags: ["shop"] }); } catch (err) { console.error("cache purge failed", err); }
@@ -229,7 +236,7 @@ export default async (req: Request, context: Context) => {
 
       if (method === "DELETE") {
         await db.delete(products).where(eq(products.id, id));
-        if (canDeleteFiles(context)) await Promise.all(uploadKeys(existing.images).map((k) => photoStore().delete(k)));
+        await deletePhotos(uploadKeys(existing.images));
         await refreshShop();
         return json({ ok: true });
       }
@@ -239,9 +246,7 @@ export default async (req: Request, context: Context) => {
       const [row] = await db.update(products).set({ ...parsed.data, updatedAt: new Date() }).where(eq(products.id, id)).returning();
       // Remove photos that were taken off this product
       const kept = new Set(uploadKeys(row.images));
-      if (canDeleteFiles(context)) {
-        await Promise.all(uploadKeys(existing.images).filter((k) => !kept.has(k)).map((k) => photoStore().delete(k)));
-      }
+      await deletePhotos(uploadKeys(existing.images).filter((k) => !kept.has(k)));
       await refreshShop();
       return json({ product: toPublic(row) });
     }
@@ -318,18 +323,27 @@ export default async (req: Request, context: Context) => {
 
     /* Photo upload (already resized in the browser) */
     if (path === "photos" && method === "POST") {
+      const store = writableStore("product-photos");
+      if (!store) return json({ error: READ_ONLY_MESSAGE }, 409);
       const type = (req.headers.get("content-type") || "").split(";")[0];
       const ext = PHOTO_TYPES[type];
       if (!ext) return json({ error: "Photos must be JPEG, PNG or WebP." }, 400);
       const buf = await req.arrayBuffer();
       if (!buf.byteLength || buf.byteLength > PHOTO_MAX) return json({ error: "That photo is too large." }, 400);
       const key = `${crypto.randomUUID()}.${ext}`;
-      await photoStore().set(key, buf, { metadata: { contentType: type } });
+      const { modified } = await store.set(key, buf, { metadata: { contentType: type }, onlyIfNew: true });
+      if (!modified) return json({ error: "That photo couldn't be saved. Please try again." }, 409);
       return json({ src: `/uploads/${key}` }, 201);
     }
 
     /* Homepage video */
     if (path === "video" && method === "GET") return json({ video: await getVideoSettings() });
+
+    // Every homepage video change is refused on older production deploys: they share the
+    // live database, so they would change the live homepage.
+    if (path.startsWith("video") && method !== "GET" && !writableStore("homepage-video")) {
+      return json({ error: READ_ONLY_MESSAGE }, 409);
+    }
 
     if (path === "video" && method === "PUT") {
       const body = await req.json();
@@ -337,50 +351,71 @@ export default async (req: Request, context: Context) => {
       let next = { ...current };
       if (typeof body.enabled === "boolean") next.enabled = body.enabled;
       if (body.restoreOriginal === true) {
-        if (current.uploadId && canDeleteFiles(context)) await deleteVideo(current.uploadId);
-        if (current.poster?.startsWith("/uploads/") && canDeleteFiles(context)) {
-          await photoStore().delete(current.poster.slice("/uploads/".length));
-        }
+        if (current.uploadId) await deleteVideo(current.uploadId);
+        if (current.poster?.startsWith("/uploads/")) await deletePhotos([current.poster.slice("/uploads/".length)]);
         next = { ...DEFAULT_VIDEO, enabled: next.enabled };
       }
       await saveVideoSettings(next);
       return json({ video: next });
     }
 
-    const chunkMatch = /^video\/upload\/([a-z0-9-]{10,60})\/(\d{1,2})$/.exec(path);
+    // Starts a video upload. The server picks the ID and records that it started it,
+    // so parts can only be sent to uploads started here, never to an existing video.
+    if (path === "video/upload" && method === "POST") {
+      const store = writableStore("homepage-video")!;
+      const uploadId = crypto.randomUUID();
+      const { modified } = await store.setJSON(`${uploadId}/upload`, { startedAt: new Date().toISOString() }, { onlyIfNew: true });
+      if (!modified) return json({ error: "The upload couldn't start. Please try again." }, 409);
+      return json({ uploadId, chunkSize: VIDEO_CHUNK }, 201);
+    }
+
+    const chunkMatch = /^video\/upload\/([^/]+)\/(\d{1,2})$/.exec(path);
     if (chunkMatch && method === "PUT") {
       const [, uploadId, idx] = chunkMatch;
+      if (!UPLOAD_ID.test(uploadId)) return json({ error: "This upload wasn't started here. Please try again." }, 404);
       if (Number(idx) * VIDEO_CHUNK >= VIDEO_MAX) return json({ error: "The video is too large." }, 400);
       const buf = await req.arrayBuffer();
       if (!buf.byteLength || buf.byteLength > VIDEO_CHUNK) return json({ error: "Upload part has the wrong size." }, 400);
-      await videoStore().set(`${uploadId}/${Number(idx)}`, buf);
-      return json({ ok: true });
+      const store = writableStore("homepage-video")!;
+      if (await store.getMetadata(`${uploadId}/manifest`)) {
+        return json({ error: "This video has already been published and can't be changed." }, 409);
+      }
+      if (!(await store.getMetadata(`${uploadId}/upload`))) {
+        return json({ error: "This upload wasn't started here. Please try again." }, 404);
+      }
+      // Write-once: a part that has already arrived is never replaced. A repeat of the
+      // same part (the browser retrying after a dropped connection) keeps the first copy.
+      const { modified } = await store.set(`${uploadId}/${Number(idx)}`, buf, { onlyIfNew: true });
+      return json({ ok: true, alreadyReceived: !modified });
     }
 
     if (path === "video/publish" && method === "POST") {
       const body = await req.json();
       const uploadId = str(body.uploadId, 60);
       const size = Number(body.size);
-      if (!/^[a-z0-9-]{10,60}$/.test(uploadId) || !Number.isInteger(size) || size <= 0 || size > VIDEO_MAX) {
+      if (!UPLOAD_ID.test(uploadId) || !Number.isInteger(size) || size <= 0 || size > VIDEO_MAX) {
         return json({ error: "Upload details are not valid." }, 400);
       }
       const chunks = Math.ceil(size / VIDEO_CHUNK);
-      const store = videoStore();
+      const store = writableStore("homepage-video")!;
+      if (!(await store.getMetadata(`${uploadId}/upload`))) return json({ error: "Upload details are not valid." }, 400);
       for (let i = 0; i < chunks; i++) {
         const meta = await store.getMetadata(`${uploadId}/${i}`);
         if (!meta) return json({ error: "Part of the video didn't upload. Please try again." }, 400);
       }
       const poster = typeof body.poster === "string" && /^\/uploads\/[a-z0-9-]+\.(jpg|webp)$/.test(body.poster) ? body.poster : DEFAULT_VIDEO.poster;
-      await store.setJSON(`${uploadId}/manifest`, { size, chunkSize: VIDEO_CHUNK, chunks, type: "video/mp4" });
+      // Write-once: a published video's details can never be replaced
+      const { modified } = await store.setJSON(`${uploadId}/manifest`, { size, chunkSize: VIDEO_CHUNK, chunks, type: "video/mp4" }, { onlyIfNew: true });
+      if (!modified) return json({ error: "This video has already been published." }, 409);
       const current = await getVideoSettings();
       const next = {
         enabled: current.enabled, custom: true, uploadId, size,
         src: `/media/video/${uploadId}.mp4`, poster, updatedAt: new Date().toISOString(),
       };
       await saveVideoSettings(next);
-      if (current.uploadId && current.uploadId !== uploadId && canDeleteFiles(context)) await deleteVideo(current.uploadId);
-      if (current.poster?.startsWith("/uploads/") && current.poster !== poster && canDeleteFiles(context)) {
-        await photoStore().delete(current.poster.slice("/uploads/".length));
+      if (current.uploadId && current.uploadId !== uploadId) await deleteVideo(current.uploadId);
+      if (current.poster?.startsWith("/uploads/") && current.poster !== poster) {
+        await deletePhotos([current.poster.slice("/uploads/".length)]);
       }
       return json({ video: next });
     }
@@ -398,8 +433,10 @@ async function saveVideoSettings(value: object) {
   await refreshShop();
 }
 
+// Removes an old video's files, only ever on the live site (see file-storage.ts)
 async function deleteVideo(uploadId: string) {
-  const store = videoStore();
+  const store = deletableStore("homepage-video");
+  if (!store) return;
   const { blobs } = await store.list({ prefix: `${uploadId}/` });
   await Promise.all(blobs.map((b) => store.delete(b.key)));
 }
