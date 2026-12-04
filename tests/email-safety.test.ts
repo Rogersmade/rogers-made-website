@@ -135,14 +135,67 @@ describe("outside the live site, every email goes only to the test inbox", () =>
     });
   }
 
-  test("deploy preview: the dispatch email is redirected too", async () => {
+  test("deploy preview: an order paid in this preview gets its dispatch email, redirected to the test inbox", async () => {
     runAs(NOT_LIVE["deploy preview"]);
-    const o = await existingPaidOrder(5 * 24 * HOUR);
+    const o = await pendingOrder();
+    assert.equal(await markPaid(o.session), true);
+    sent = [];
     await db.update(orders).set({ fulfilment: "dispatched" }).where(sqlEq(orders.id, o.id));
     assert.equal(await sendDispatchEmail(o.id), "sent");
     assert.deepEqual(sent.map((e) => e.to), [[TEST_RECIPIENT]]);
     assert.match(sent[0].subject, /^\[TEST\] /);
-    assert.ok(sent[0].html.includes(CUSTOMER));
+    const row = (await emailRows()).find((r) => r.kind === "dispatch");
+    assert.equal(row.test, true);
+    assert.equal(row.recipient, TEST_RECIPIENT);
+  });
+
+  // Orders copied from the live database: never emailed from a non-live deploy
+  for (const [name, deploy] of Object.entries(NOT_LIVE)) {
+    test(`${name}: a copied paid order with no email history gets no dispatch email and nothing is recorded`, async () => {
+      const o = await existingPaidOrder(5 * 24 * HOUR);
+      await db.update(orders).set({ fulfilment: "dispatched" }).where(sqlEq(orders.id, o.id));
+      runAs(deploy);
+      const before = await snapshot();
+      assert.equal(await sendDispatchEmail(o.id), "skipped");
+      assert.equal(sent.length, 0);
+      assert.equal(await snapshot(), before, "no email record created, nothing changed");
+    });
+  }
+
+  for (const status of ["sent", "failed"]) {
+    test(`deploy preview: a copied order whose confirmation was ${status} by the live site gets no dispatch email`, async () => {
+      const o = await existingPaidOrder(2 * HOUR);
+      await db.update(orders).set({ fulfilment: "dispatched" }).where(sqlEq(orders.id, o.id));
+      // As if the live site had emailed (or tried to email) the customer, then the database was copied into a preview
+      await db.insert(orderEmails).values({
+        id: `${o.id}:confirmation`, orderId: o.id, kind: "confirmation", recipient: CUSTOMER, test: false, status, attempts: 1,
+        updatedAt: new Date(Date.now() - HOUR), ...(status === "sent" ? { sentAt: new Date(Date.now() - HOUR) } : {}),
+      });
+      runAs(NOT_LIVE["deploy preview"]);
+      const before = await snapshot();
+      assert.equal(await sendDispatchEmail(o.id), "skipped");
+      assert.equal(sent.length, 0);
+      assert.equal(await snapshot(), before, "no dispatch record created");
+    });
+  }
+
+  test("admin API: marking a copied order Dispatched in a preview saves the status but sends no email", async () => {
+    const o = await existingPaidOrder(5 * 24 * HOUR);
+    runAs(NOT_LIVE["deploy preview"]);
+    const res = await adminApi(new Request(`https://preview.example/api/admin/orders/${o.id}`, {
+      method: "PUT", headers: { Authorization: "Bearer test.token", "Content-Type": "application/json" },
+      body: JSON.stringify({ fulfilment: "dispatched", tracking: { carrier: "Royal Mail", number: "AB123456789GB", url: "" } }),
+    }), { deploy: (globalThis as any).Netlify.context.deploy } as any);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.dispatchEmail, "skipped");
+    assert.equal(body.order.fulfilment, "dispatched");
+    assert.equal(body.order.customerHidden, true);
+    assert.equal(sent.length, 0);
+    assert.deepEqual(await emailRows(), []);
+    const [saved] = await db.select().from(orders).where(sqlEq(orders.id, o.id));
+    assert.equal(saved.fulfilment, "dispatched");
+    assert.equal(saved.trackingNumber, "AB123456789GB");
   });
 
   test("deploy preview: a failed live email copied from the production database is still redirected", async () => {
@@ -207,6 +260,34 @@ describe("published live site", () => {
     await client.query("update order_emails set updated_at = now() - interval '5 minutes'");
     await retryOrderEmails();
     assert.equal(sent.length, 2, "nothing is sent twice");
+  });
+
+  test("dispatch emails still go to the customer, including for orders paid before emails existed", async () => {
+    const o = await existingPaidOrder(5 * 24 * HOUR);
+    await db.update(orders).set({ fulfilment: "dispatched" }).where(sqlEq(orders.id, o.id));
+    runAs(LIVE);
+    assert.equal(await sendDispatchEmail(o.id), "sent");
+    assert.deepEqual(sent.map((e) => e.to), [[CUSTOMER]]);
+    assert.ok(!sent[0].subject.startsWith("[TEST]"));
+    assert.match(sent[0].subject, /is on its way$/);
+    const row = (await emailRows()).find((r) => r.kind === "dispatch");
+    assert.equal(row.test, false);
+    assert.equal(row.recipient, CUSTOMER);
+    // Marking it dispatched again never sends a second email
+    assert.equal(await sendDispatchEmail(o.id), "already");
+    assert.equal(sent.length, 1);
+  });
+
+  test("admin API: marking an order Dispatched on the live site emails the customer", async () => {
+    const o = await existingPaidOrder(2 * HOUR);
+    runAs(LIVE);
+    const res = await adminApi(new Request(`https://rogersmade.co.uk/api/admin/orders/${o.id}`, {
+      method: "PUT", headers: { Authorization: "Bearer test.token", "Content-Type": "application/json" },
+      body: JSON.stringify({ fulfilment: "dispatched" }),
+    }), { deploy: LIVE } as any);
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).dispatchEmail, "sent");
+    assert.deepEqual(sent.map((e) => e.to), [[CUSTOMER]]);
   });
 
   test("an email first tried in test mode is never re-sent to the customer by the live site", async () => {
