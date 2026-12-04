@@ -1,4 +1,3 @@
-import { getStore } from "@netlify/blobs";
 import { asc, desc, eq } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { products, siteSettings } from "../../db/schema.js";
@@ -45,9 +44,7 @@ export const DEFAULT_VIDEO = {
 };
 export type VideoSettings = typeof DEFAULT_VIDEO & { uploadId?: string; size?: number; updatedAt?: string };
 
-// Uploaded files live in Netlify Blobs (persistent across deploys)
-export const photoStore = () => getStore({ name: "product-photos", consistency: "strong" });
-export const videoStore = () => getStore({ name: "homepage-video", consistency: "strong" });
+// Uploaded files live in Netlify Blobs; which storage a deploy may use is decided in file-storage.ts
 
 export const VIDEO_CHUNK = 3 * 1024 * 1024; // keeps every request well under the function size limit
 export const VIDEO_MAX = 20 * 1024 * 1024;

@@ -1,8 +1,11 @@
 // Public: serves uploaded product photos and the uploaded homepage video
 // from Netlify Blobs. The video supports byte-range requests (needed by
 // iPhone/Safari) and only reads the part of the file that was asked for.
+// Off the live site, files uploaded on this deploy are looked up first, then the
+// live files (read only), so test deploys still show the live photos and video.
 import type { Config, Context } from "@netlify/functions";
-import { photoStore, videoStore } from "../lib/shared.js";
+import type { Store } from "@netlify/blobs";
+import { readableStores } from "../lib/file-storage.js";
 
 const LONG_CACHE = "public, max-age=31536000, immutable";
 
@@ -15,7 +18,11 @@ export default async (req: Request, context: Context) => {
   if (url.pathname.startsWith("/uploads/")) {
     const key = context.params.key;
     if (!/^[a-z0-9-]+\.(jpg|png|webp)$/.test(key || "")) return new Response("Not found", { status: 404 });
-    const result = await photoStore().getWithMetadata(key, { type: "stream" });
+    let result: { data: unknown; metadata: Record<string, unknown> } | null = null;
+    for (const store of readableStores("product-photos")) {
+      result = await store.getWithMetadata(key!, { type: "stream" });
+      if (result) break;
+    }
     if (!result) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
     return new Response(result.data as ReadableStream, {
       headers: {
@@ -29,10 +36,14 @@ export default async (req: Request, context: Context) => {
   // /media/video/<uploadId>.mp4
   const id = (context.params.file || "").replace(/\.mp4$/, "");
   if (!/^[a-z0-9-]{10,60}$/.test(id)) return new Response("Not found", { status: 404 });
-  const store = videoStore();
-  const manifest = (await store.get(`${id}/manifest`, { type: "json" })) as Manifest | null;
-  if (!manifest) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+  let found: { store: Store; manifest: Manifest } | null = null;
+  for (const store of readableStores("homepage-video")) {
+    const manifest = (await store.get(`${id}/manifest`, { type: "json" })) as Manifest | null;
+    if (manifest) { found = { store, manifest }; break; }
+  }
+  if (!found) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
 
+  const { store, manifest } = found;
   const { size, chunkSize, chunks, type } = manifest;
   const base = { "Content-Type": type || "video/mp4", "Accept-Ranges": "bytes", "Cache-Control": LONG_CACHE };
   const range = req.headers.get("range");
