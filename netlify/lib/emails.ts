@@ -179,6 +179,19 @@ export async function sendDispatchEmail(orderId: string): Promise<SendResult> {
   try {
     const o = await loadOrder(orderId);
     if (!o || o.status !== "paid" || !["dispatched", "completed"].includes(o.fulfilment)) return "skipped";
+    // Off the live site the database is a copy of the live one, so it can hold real
+    // customers' orders. Dispatch emails are only sent there for orders paid on this
+    // copy: their payment confirmation was first recorded in test mode. Copied live
+    // orders (confirmation recorded live, or no email record at all) are skipped
+    // before anything is recorded or sent.
+    if (!isLive()) {
+      const [c] = await db.select({ test: orderEmails.test }).from(orderEmails)
+        .where(and(eq(orderEmails.orderId, o.id), eq(orderEmails.kind, "confirmation")));
+      if (c?.test !== true) {
+        console.log(`Order ${o.id}: dispatch email skipped (order copied from the live site)`);
+        return "skipped";
+      }
+    }
     return await deliver(o, "dispatch", (test) => dispatchNotice(o, { test }), true);
   } catch (err) {
     console.error(`Order ${orderId}: dispatch email failed`, err);
