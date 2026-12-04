@@ -1,6 +1,10 @@
-# Rogers Made — static site, no build step needed.
+# Rogers Made — static site. The build step only copies the public website
+# files into "dist", so server code, database files, tests and project files
+# are never part of the public deployment. Functions (netlify/functions) and
+# database migrations (netlify/database) are still read from the project folder.
 [build]
-  publish = "."
+  command = "rm -rf dist && mkdir dist && cp -R *.html admin assets favicon.ico robots.txt dist/"
+  publish = "dist"
 
 [[headers]]
   for = "/assets/images/*"
@@ -37,8 +41,8 @@
   status = 301
   force = true
 
-# The site is published from the project folder, so never serve the server code,
-# database files, tests or project files as downloads.
+# Extra safety: these files are no longer published (see [build]), but keep
+# answering 404 for their old addresses.
 [[redirects]]
   from = "/netlify/*"
   to = "/404.html"
