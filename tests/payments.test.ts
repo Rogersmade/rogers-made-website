@@ -233,4 +233,31 @@ describe("payment confirmed when the customer returns from Stripe", () => {
     const success = new URLSearchParams(form).get("success_url") || "";
     assert.match(success, /\/checkout\?paid=RM-[A-Z0-9-]+&t=[a-f0-9]{32}$/);
   });
+
+  // The current Stripe API refuses payment_method_types with HTTP 400; payment methods
+  // come from the Stripe Dashboard instead. Checked on the live site and a preview.
+  for (const [where, deploy, key] of [["live site", LIVE, LIVE_KEY], ["deploy preview", NOT_LIVE["deploy preview"], TEST_KEY]] as const) {
+    test(`${where}: the Checkout Session request never sends payment_method_types, and keeps its other fields`, async () => {
+      runAs(deploy);
+      process.env.ROGERS_STRIPE_SECRET_KEY = key;
+      let form = "";
+      const prev = globalThis.fetch;
+      globalThis.fetch = (async (input: any, init: any = {}) => { if (String(input) === "https://api.stripe.com/v1/checkout/sessions") form = String(init.body); return prev(input, init); }) as typeof fetch;
+      let res: Response;
+      try { res = await startCheckout(); } finally { globalThis.fetch = prev; }
+      assert.equal(res.status, 200);
+      const sent = new URLSearchParams(form);
+      assert.deepEqual([...sent.keys()].filter((k) => k.startsWith("payment_method_types")), []);
+      assert.ok(!form.includes("payment_method_types"));
+      // Unchanged: mode, order reference, customer, return links, prices from the database
+      assert.equal(sent.get("mode"), "payment");
+      assert.match(sent.get("client_reference_id") || "", /^RM-/);
+      assert.equal(sent.get("metadata[order_ref]"), sent.get("client_reference_id"));
+      assert.equal(sent.get("customer_email"), "test@example.com");
+      assert.match(sent.get("cancel_url") || "", /\/checkout\?cancelled=1&ref=RM-[A-Z0-9-]+&t=[a-f0-9]{32}$/);
+      assert.equal(sent.get("line_items[0][price_data][currency]"), "gbp");
+      const [p] = (await client.query<{ price_pence: number }>("select price_pence from products where id = $1", [PRODUCT])).rows;
+      assert.equal(sent.get("line_items[0][price_data][unit_amount]"), String(p.price_pence));
+    });
+  }
 });
