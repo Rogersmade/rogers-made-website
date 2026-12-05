@@ -727,7 +727,25 @@
     el.className = "a-pay-mode is-" + (mode || "unknown");
   }
 
+  // Which database branch this deploy uses and where the preview clean-up stands
+  // (read-only, from the server). Never blocks the Orders tab if it can't load.
+  function loadDatabaseStatus() {
+    return api("database").then(function (d) {
+      var el = $("[data-db-status]");
+      var status;
+      if (d.cleaned) status = "Preview data clean-up: done (" + d.cleaned.orders + " orders and " + d.cleaned.emails + " email records now hold test data).";
+      else if (!d.productionBranchPinned) status = "Preview data clean-up: not active yet (the live database's branch ID hasn't been pinned).";
+      else if (d.isProductionBranch) status = "This is the live database. The preview data clean-up never runs here.";
+      else if (!d.deployPreview) status = "Preview data clean-up: doesn't run here (not a deploy preview).";
+      else if (!d.switchedOn) status = "Preview data clean-up: switched off.";
+      else status = "Preview data clean-up: waiting to run.";
+      el.textContent = "Database branch ID: " + (d.branchId || "not reported") + ". " + status;
+      el.hidden = false;
+    }).catch(function () {});
+  }
+
   function loadOrders() {
+    loadDatabaseStatus();
     return api("orders").then(function (data) {
       state.orders = data.orders || [];
       applyEmailMode(data.emailMode);

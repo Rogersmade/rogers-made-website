@@ -14,6 +14,7 @@ import { paymentMode } from "../lib/orders.js";
 import { emailMode, emailStatus, sendDispatchEmail, sendSampleConfirmation, sendSampleDispatch } from "../lib/emails.js";
 import { safeUrl } from "../lib/email-templates.js";
 import { isLiveSite } from "../lib/deploy.js";
+import { cleanupStatus, ensurePreviewCleanup } from "../lib/preview-cleanup.js";
 
 type Admin = { id: string; email: string };
 
@@ -203,11 +204,19 @@ export default async (req: Request, context: Context) => {
   const admin = await authorise(req, context);
   if (admin instanceof Response) return admin;
 
+  // Deploy previews only: replaces copied customer details with test data, once per
+  // preview database, before anything reads orders (see lib/preview-cleanup.ts).
+  await ensurePreviewCleanup();
+
   const path = new URL(req.url).pathname.replace(/^\/api\/admin\/?/, "").replace(/\/$/, "");
   const method = req.method;
 
   try {
     if (path === "me" && method === "GET") return json({ email: admin.email, emailMode: emailMode() });
+
+    // Read-only: the database branch ID this deploy is connected to and the preview
+    // clean-up status, for the Orders tab. Admins only (checked above); changes nothing.
+    if (path === "database" && method === "GET") return json(await cleanupStatus());
 
     /* Products */
     if (path === "products" && method === "GET") {
