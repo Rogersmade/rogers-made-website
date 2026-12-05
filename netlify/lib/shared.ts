@@ -33,6 +33,11 @@ export const CATEGORIES = [
       "id": "bespoke",
       "name": "Bespoke Pieces",
       "summary": "One-off pieces designed around your space, your idea and your timber choice."
+    },
+    {
+      "id": "moments-in-wood",
+      "name": "Moments in Wood",
+      "summary": "Your special moments, memories and ideas, designed with you and made by hand in wood."
     }
   ];
 
