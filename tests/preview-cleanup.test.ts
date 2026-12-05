@@ -1,20 +1,24 @@
 // Preview customer-data clean-up (netlify/lib/preview-cleanup.ts).
 // Proves it only writes when BOTH locks agree (Netlify says unpublished Deploy Preview,
-// and the database reports a valid branch ID that isn't the live database's), that in
-// Stage 1 (live branch ID not pinned yet) it never runs anywhere, that it replaces only
-// the specified customer fields, is transactional, runs once, and never emails or calls
-// Stripe. Every customer below is made up. Run with: npm test
+// and the database reports a valid branch ID that isn't the pinned live database's),
+// that the pinned live branch ID is always refused, that a missing or invalid pinned ID
+// refuses everywhere, that it replaces only the specified customer fields, is
+// transactional, runs once, and never emails or calls Stripe. Every customer below is
+// made up. Run with: npm test
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { client } from "./support/test-db.ts";
 import {
-  BRANCH_ID, MARKER_KEY, PRODUCTION_DB_BRANCH_ID, lastCleanupOutcome, runPreviewCleanup,
+  BRANCH_ID, MARKER_KEY, PINNED_PRODUCTION_DB_BRANCH_ID, PRODUCTION_DB_BRANCH_ID, checkedProductionBranchId,
+  ensurePreviewCleanup, lastCleanupOutcome, resetCleanupStateForTests, runPreviewCleanup,
 } from "../netlify/lib/preview-cleanup.ts";
 import adminApi from "../netlify/functions/admin-api.mts";
 import createCheckout from "../netlify/functions/create-checkout.mts";
 
 const SITE = "https://rogersmade.co.uk";
-const LIVE_DB = "br-live-database-0001"; // stand-in for the pinned live branch ID
+const LIVE_DB = "br-mute-tree-am8u4dkc"; // the live database's branch ID, as read from the live Admin
 const PREVIEW_DB = "br-preview-copy-0002"; // what a preview's own database reports
 const PREVIEW = { context: "deploy-preview", published: false, id: "6b14preview" };
 
@@ -118,6 +122,7 @@ const marker = async () => (await client.query(`select value from site_settings 
 
 beforeEach(async () => {
   network = []; allowCheckoutSession = false;
+  resetCleanupStateForTests();
   process.env.PREVIEW_CLEANUP_ENABLED = "true";
   await client.exec("truncate order_emails, orders");
   await client.query("delete from site_settings where key = $1", [MARKER_KEY]);
@@ -127,53 +132,199 @@ beforeEach(async () => {
 });
 afterEach(() => { delete process.env.PREVIEW_CLEANUP_ENABLED; delete process.env.ROGERS_STRIPE_SECRET_KEY; });
 
-// Runs the clean-up and proves the database is exactly as it was afterwards
-async function assertRefused(expected: string, productionId = LIVE_DB) {
+// Runs the clean-up (with the real pinned ID unless another is given) and proves the
+// database is exactly as it was afterwards
+async function assertRefused(expected: string, productionId?: string) {
   const before = await everything();
-  assert.equal(await runPreviewCleanup(productionId), expected);
+  assert.equal(await (productionId === undefined ? runPreviewCleanup() : runPreviewCleanup(productionId)), expected);
   assert.deepEqual(await everything(), before, "nothing in the database changed");
   assert.equal(await marker(), undefined, "no clean-up record written");
   assert.deepEqual(network, [], "no emails sent and Stripe not contacted");
 }
 
-/* ---------- Stage 1: the live branch ID isn't pinned, so it never runs ---------- */
+/* ---------- The pinned live branch ID ---------- */
 
-describe("Stage 1: the clean-up is disabled everywhere until the live branch ID is pinned", () => {
-  test("the pinned live branch ID is still empty", () => {
-    assert.equal(PRODUCTION_DB_BRANCH_ID, "");
-    assert.equal(BRANCH_ID.test(PRODUCTION_DB_BRANCH_ID), false);
+const adminGet = (path: string) =>
+  adminApi(new Request(`${SITE}/api/admin/${path}`, { headers: { Authorization: "Bearer admin.token" } }), { site: { url: SITE } } as any);
+const checkoutAsTester = () => createCheckout(new Request(`${SITE}/api/checkout`, {
+  method: "POST", headers: { "Content-Type": "application/json", Origin: SITE },
+  body: JSON.stringify({ customer: { name: "Test Person", email: "tester@example.com", line1: "1 Test Street", town: "Testville", postcode: "TE1 1ST" }, items: [{ id: "christmas-led-lamp", qty: 1 }] }),
+}));
+const SWITCH_VALUES = [undefined, "", "false", "TRUE", "True", "1", "yes", "on", " true", "true ", "\"true\"", "true"];
+const setSwitch = (value: string | undefined) => {
+  if (value === undefined) delete process.env.PREVIEW_CLEANUP_ENABLED; else process.env.PREVIEW_CLEANUP_ENABLED = value;
+};
+
+describe("the pinned production branch ID", () => {
+  test("is exactly the live database's branch ID, and passed the startup format check", () => {
+    assert.equal(PRODUCTION_DB_BRANCH_ID, "br-mute-tree-am8u4dkc");
+    assert.equal(BRANCH_ID.test(PRODUCTION_DB_BRANCH_ID), true);
+    assert.equal(PINNED_PRODUCTION_DB_BRANCH_ID, PRODUCTION_DB_BRANCH_ID, "startup check accepted it");
   });
 
-  test("even a genuine deploy preview, switched on, on a preview database, changes nothing", async () => {
-    await assertRefused("production-id-not-pinned", PRODUCTION_DB_BRANCH_ID);
-    // Called with no argument, exactly as the entry points do: uses the pinned constant
-    const before = await everything();
-    assert.equal(await runPreviewCleanup(), "production-id-not-pinned");
-    assert.deepEqual(await everything(), before);
-    assert.equal(await marker(), undefined);
+  test("a database reporting the pinned ID is always refused: every deploy context, every switch value", async () => {
+    await setDbBranch(LIVE_DB);
+    const contexts: Record<string, unknown> = { "genuine deploy preview": PREVIEW, ...NOT_A_PREVIEW };
+    for (const [name, deploy] of Object.entries(contexts)) {
+      for (const value of SWITCH_VALUES) {
+        runAs(deploy); setSwitch(value);
+        const before = await everything();
+        const outcome = await runPreviewCleanup();
+        assert.notEqual(outcome, "cleaned", `${name}, switch ${JSON.stringify(value)}`);
+        if (deploy === PREVIEW && value === "true") assert.equal(outcome, "branch-id-is-production");
+        assert.deepEqual(await everything(), before, `${name}, switch ${JSON.stringify(value)}: nothing changed`);
+        assert.equal(await marker(), undefined);
+      }
+    }
+    assert.deepEqual(network, [], "no emails sent and Stripe not contacted");
   });
 
-  test("the admin API entry point runs the check, and changes nothing", async () => {
-    const before = await everything();
-    const res = await adminApi(new Request(`${SITE}/api/admin/orders`, { headers: { Authorization: "Bearer admin.token" } }), { site: { url: SITE } } as any);
-    assert.equal(res.status, 200);
-    assert.equal(lastCleanupOutcome(), "production-id-not-pinned");
-    assert.deepEqual(await everything(), before);
+  test("the pinned ID is refused even with stray spaces around it as reported by the database", async () => {
+    await client.query("select set_config('neon.branch_id', $1, false)", [` ${LIVE_DB} `]);
+    await assertRefused("branch-id-is-production");
   });
 
-  test("the checkout entry point runs the check, changes no copied order, and checkout still works", async () => {
+  test("a deploy preview wrongly connected to the live database: both entry points change nothing", async () => {
+    await setDbBranch(LIVE_DB);
     process.env.ROGERS_STRIPE_SECRET_KEY = "rk_test_only123";
     allowCheckoutSession = true;
     await client.query("update products set stock = 5 where id = 'christmas-led-lamp'");
     const before = await everything();
-    const res = await createCheckout(new Request(`${SITE}/api/checkout`, {
-      method: "POST", headers: { "Content-Type": "application/json", Origin: SITE },
-      body: JSON.stringify({ customer: { name: "Test Person", email: "tester@example.com", line1: "1 Test Street", town: "Testville", postcode: "TE1 1ST" }, items: [{ id: "christmas-led-lamp", qty: 1 }] }),
-    }));
-    assert.equal(res.status, 200);
-    assert.equal(lastCleanupOutcome(), "production-id-not-pinned");
+    assert.equal((await adminGet("orders")).status, 200);
+    assert.equal(lastCleanupOutcome(), "branch-id-is-production");
+    assert.equal((await checkoutAsTester()).status, 200);
+    assert.equal(lastCleanupOutcome(), "branch-id-is-production");
     const after = await everything();
-    assert.deepEqual(after.orders.filter((o: any) => o.id !== (after.orders.find((x: any) => x.email === "tester@example.com") as any).id), before.orders, "copied orders untouched");
+    assert.deepEqual(after.orders.filter((o: any) => o.email !== "tester@example.com"), before.orders, "copied orders untouched");
+    assert.deepEqual(after.emails, before.emails);
+    assert.equal(await marker(), undefined);
+    assert.deepEqual(network, ["POST https://api.stripe.com/v1/checkout/sessions"], "only the shopper's own Stripe test session");
+  });
+});
+
+describe("startup check: a missing or malformed pinned ID refuses everywhere, safely", () => {
+  const BAD: unknown[] = [undefined, null, 42, "", " ", "br-", "main", "production", "BR-MUTE-TREE-AM8U4DKC",
+    " br-mute-tree-am8u4dkc", "br-mute-tree-am8u4dkc ", "br-mute-tree-am8u4dkc\n", "br_mute_tree_am8u4dkc", "br-mute--tree", "br-mute-tree-am8u4dkc;drop"];
+  for (const bad of BAD) {
+    test(`pinned ID ${JSON.stringify(bad) ?? String(bad)}: rejected at startup with an error logged, and the clean-up refuses before the database is touched`, async () => {
+      const logged: string[] = [];
+      const original = console.error;
+      console.error = (...args: unknown[]) => { logged.push(args.join(" ")); };
+      try { assert.equal(checkedProductionBranchId(bad), ""); } finally { console.error = original; }
+      assert.equal(logged.length, 1);
+      assert.match(logged[0], /^Preview clean-up disabled: the pinned production database branch ID is (missing|invalid)$/);
+      if (typeof bad === "string") await assertRefused("production-id-not-pinned", bad);
+      await assertRefused("production-id-not-pinned", "");
+    });
+  }
+
+  test("valid IDs pass the startup check unchanged, without logging", () => {
+    const original = console.error; let calls = 0;
+    console.error = () => { calls++; };
+    try {
+      for (const ok of [LIVE_DB, "br-withered-mud-am97tht7", "br-a1"]) assert.equal(checkedProductionBranchId(ok), ok);
+    } finally { console.error = original; }
+    assert.equal(calls, 0);
+  });
+
+  // Loads the real module in a separate process with its pinned ID replaced, exactly as
+  // the deployed code would start with a bad value: it must load, log, and never clean.
+  for (const bad of ["", "BR-MUTE-TREE-AM8U4DKC", "br-mute-tree-am8u4dkc "]) {
+    test(`the real module started with pinned ID ${JSON.stringify(bad)}: loads, logs an error, and a genuine switched-on preview is refused unchanged`, () => {
+      const hook = `import { registerHooks } from "node:module";
+        registerHooks({ load(url, context, next) {
+          const result = next(url, context);
+          if (!url.endsWith("/netlify/lib/preview-cleanup.ts")) return result;
+          const source = String(result.source).replace(/export const PRODUCTION_DB_BRANCH_ID = "[^"]*";/, "export const PRODUCTION_DB_BRANCH_ID = " + ${JSON.stringify(JSON.stringify(bad))} + ";");
+          return { ...result, source };
+        } });`;
+      const script = `
+        const { client } = await import("./tests/support/test-db.ts");
+        await client.query("insert into orders (id, status, items, subtotal_pence, delivery_pence, total_pence, customer_name, email, phone, address, notes) values ('RM-1', 'paid', '[]', 1, 0, 1, 'Real Person', 'real@example.com', '', '{}', '')");
+        await client.exec("set neon.branch_id = '${PREVIEW_DB}'");
+        globalThis.Netlify = { context: { deploy: ${JSON.stringify(PREVIEW)} } };
+        process.env.PREVIEW_CLEANUP_ENABLED = "true";
+        const m = await import("./netlify/lib/preview-cleanup.ts");
+        const outcome = await m.runPreviewCleanup();
+        const entry = await m.ensurePreviewCleanup();
+        const rows = (await client.query("select customer_name, email from orders")).rows;
+        const marker = (await client.query("select 1 from site_settings where key = $1", [m.MARKER_KEY])).rows.length;
+        console.log(JSON.stringify({ constant: m.PRODUCTION_DB_BRANCH_ID, pinned: m.PINNED_PRODUCTION_DB_BRANCH_ID, outcome, entry, rows, marker }));`;
+      const child = spawnSync(process.execPath, ["--experimental-transform-types", "--import", "./tests/support/hooks.mjs",
+        "--import", `data:text/javascript,${encodeURIComponent(hook)}`, "--input-type=module", "-e", script],
+        { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8", env: { ...process.env, NODE_NO_WARNINGS: "1" } });
+      assert.equal(child.status, 0, child.stderr);
+      const result = JSON.parse(child.stdout.trim().split("\n").pop()!);
+      assert.equal(result.constant, bad, "the replaced value really was loaded");
+      assert.equal(result.pinned, "");
+      assert.equal(result.outcome, "production-id-not-pinned");
+      assert.equal(result.entry, "production-id-not-pinned");
+      assert.deepEqual(result.rows, [{ customer_name: "Real Person", email: "real@example.com" }], "nothing changed");
+      assert.equal(result.marker, 0);
+      assert.match(child.stderr, /Preview clean-up disabled: the pinned production database branch ID is (missing|invalid)/);
+    });
+  }
+});
+
+/* ---------- A different, valid preview branch: cleaned only when switched on ---------- */
+
+describe("a different valid preview branch is cleaned only when PREVIEW_CLEANUP_ENABLED is exactly \"true\"", () => {
+  for (const branch of [PREVIEW_DB, "br-quiet-lake-ab12cd34", "br-mute-tree-am8u4dkd"]) {
+    test(`preview database ${branch}: refused for every other switch value, cleaned for "true"`, async () => {
+      await setDbBranch(branch);
+      for (const value of SWITCH_VALUES.filter((v) => v !== "true")) {
+        setSwitch(value);
+        await assertRefused("switched-off");
+      }
+      setSwitch("true");
+      assert.equal(await runPreviewCleanup(), "cleaned");
+      assert.deepEqual(leaks(JSON.stringify(await everything())), [], "no made-up 'real' customer detail is left");
+      assert.equal((await marker()).value.branchId, branch);
+      assert.deepEqual(network, [], "no emails sent and Stripe not contacted");
+    });
+  }
+
+  test("the admin API entry point cleans the preview copy before reading orders, with no emails or Stripe calls", async () => {
+    const emailsBefore = (await everything()).emails.length;
+    const res = await adminGet("orders");
+    assert.equal(res.status, 200);
+    assert.equal(lastCleanupOutcome(), "cleaned");
+    assert.deepEqual(leaks(await res.text()), [], "the orders list already shows test data");
+    assert.deepEqual(leaks(JSON.stringify(await everything())), []);
+    assert.equal((await everything()).emails.length, emailsBefore, "no email queued");
+    assert.deepEqual(network, [], "no emails sent and Stripe not contacted");
+    assert.equal(await ensurePreviewCleanup(), "cleaned", "settled: not checked again by this instance");
+  });
+
+  test("the checkout entry point cleans the preview copy before saving the new order; the shopper's own order keeps its details", async () => {
+    process.env.ROGERS_STRIPE_SECRET_KEY = "rk_test_only123";
+    allowCheckoutSession = true;
+    await client.query("update products set stock = 5 where id = 'christmas-led-lamp'");
+    const emailsBefore = (await everything()).emails;
+    const res = await checkoutAsTester();
+    assert.equal(res.status, 200);
+    assert.equal(lastCleanupOutcome(), "cleaned");
+    const after = await everything();
+    assert.deepEqual(leaks(JSON.stringify(after)), []);
+    const mine = after.orders.find((o: any) => o.email === "tester@example.com") as any;
+    assert.equal(mine.customer_name, "Test Person", "the new order was saved after the clean-up");
+    assert.equal(after.orders.length, 4);
+    assert.equal(after.emails.length, emailsBefore.length, "no email queued");
+    assert.deepEqual(network, ["POST https://api.stripe.com/v1/checkout/sessions"], "only the shopper's own Stripe test session; the clean-up made no calls");
+  });
+
+  test("with the switch off, neither entry point changes anything", async () => {
+    setSwitch("false");
+    process.env.ROGERS_STRIPE_SECRET_KEY = "rk_test_only123";
+    allowCheckoutSession = true;
+    await client.query("update products set stock = 5 where id = 'christmas-led-lamp'");
+    const before = await everything();
+    assert.equal((await adminGet("orders")).status, 200);
+    assert.equal(lastCleanupOutcome(), "switched-off");
+    assert.equal((await checkoutAsTester()).status, 200);
+    assert.equal(lastCleanupOutcome(), "switched-off");
+    const after = await everything();
+    assert.deepEqual(after.orders.filter((o: any) => o.email !== "tester@example.com"), before.orders);
     assert.deepEqual(after.emails, before.emails);
     assert.equal(await marker(), undefined);
   });
@@ -188,6 +339,23 @@ describe("Lock 1: refuses anything that isn't a genuine unpublished Deploy Previ
       await assertRefused("not-a-deploy-preview");
     });
   }
+
+  test("published production and every other context are refused through both entry points too", async () => {
+    process.env.ROGERS_STRIPE_SECRET_KEY = "rk_test_only123";
+    allowCheckoutSession = true;
+    await client.query("update products set stock = 5 where id = 'christmas-led-lamp'");
+    for (const [name, deploy] of Object.entries(NOT_A_PREVIEW)) {
+      runAs(deploy); resetCleanupStateForTests();
+      const before = await everything();
+      assert.equal((await adminGet("orders")).status, 200, name);
+      assert.equal(lastCleanupOutcome(), "not-a-deploy-preview", name);
+      await checkoutAsTester();
+      assert.equal(lastCleanupOutcome(), "not-a-deploy-preview", name);
+      const after = await everything();
+      assert.deepEqual(after.orders.filter((o: any) => o.email !== "tester@example.com"), before.orders.filter((o: any) => o.email !== "tester@example.com"), name);
+      assert.equal(await marker(), undefined, name);
+    }
+  });
 
   test("refused even when the database also looks like a preview copy (Lock 1 alone is enough)", async () => {
     runAs(NOT_A_PREVIEW["older (unpublished) production deploy"]);
@@ -227,11 +395,6 @@ describe("Lock 2: refuses unless the database's own branch ID is valid and isn't
     });
   }
 
-  for (const bad of ["", "production", "br-", "live"]) {
-    test(`the pinned live branch ID is ${JSON.stringify(bad)}: refused before the database is touched`, async () => {
-      await assertRefused("production-id-not-pinned", bad);
-    });
-  }
 });
 
 /* ---------- When both locks agree ---------- */
@@ -239,7 +402,7 @@ describe("Lock 2: refuses unless the database's own branch ID is valid and isn't
 describe("when both locks agree, only the copied customer details are replaced", () => {
   test("customer fields become fictional test data; everything else is unchanged", async () => {
     const orders0 = await keptOrders(), emails0 = await keptEmails(), products0 = await productsNow();
-    assert.equal(await runPreviewCleanup(LIVE_DB), "cleaned");
+    assert.equal(await runPreviewCleanup(), "cleaned");
     assert.deepEqual(network, [], "no emails sent and Stripe not contacted");
 
     const all = await everything();
@@ -280,13 +443,13 @@ describe("when both locks agree, only the copied customer details are replaced",
   });
 
   test("runs only once: later preview test orders are never overwritten", async () => {
-    assert.equal(await runPreviewCleanup(LIVE_DB), "cleaned");
+    assert.equal(await runPreviewCleanup(), "cleaned");
     const m1 = await marker();
     await client.query(`insert into orders (id, status, items, subtotal_pence, delivery_pence, total_pence, customer_name, email, phone, address, notes)
       values ('RM-261205-NEW999', 'pending', '[{"id":"christmas-led-lamp","name":"Lamp","qty":1,"unitPence":4500,"note":"Tester note"}]', 4500, 0, 4500,
       'Preview Tester', 'tester@example.com', '01234 567890', '{"line1":"1 Tester Way"}', 'Tester notes')`);
     const before = await everything();
-    assert.equal(await runPreviewCleanup(LIVE_DB), "already-cleaned");
+    assert.equal(await runPreviewCleanup(), "already-cleaned");
     assert.deepEqual(await everything(), before, "second run changes nothing");
     assert.deepEqual(await marker(), m1);
     const [mine] = (await client.query(`select customer_name, email, notes from orders where id = 'RM-261205-NEW999'`)).rows as any[];
@@ -301,7 +464,7 @@ describe("when both locks agree, only the copied customer details are replaced",
     } finally {
       await client.exec(`drop trigger fail_for_test on order_emails; drop function fail_for_test();`);
     }
-    assert.equal(await runPreviewCleanup(LIVE_DB), "cleaned", "works once the problem is gone");
+    assert.equal(await runPreviewCleanup(), "cleaned", "works once the problem is gone");
   });
 });
 
@@ -316,45 +479,51 @@ describe("admin database status (read-only, admins only)", () => {
     }
   });
 
-  test("an admin sees the branch ID this deploy's database reports and that the clean-up isn't active; nothing changes", async () => {
+  test("an admin on a switched-off preview sees its branch ID and that it isn't the live database; nothing changes", async () => {
+    setSwitch("false");
     const before = await everything();
-    const res = await adminApi(new Request(`${SITE}/api/admin/database`, { headers: { Authorization: "Bearer admin.token" } }), { site: { url: SITE } } as any);
+    const res = await adminGet("database");
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("cache-control"), "no-store");
     const body = await res.json();
     assert.equal(body.branchId, PREVIEW_DB);
-    assert.equal(body.productionBranchPinned, false);
-    assert.equal(body.isProductionBranch, null);
-    assert.equal(body.productionDatabase, false, "a Deploy Preview uses its own copy");
-    assert.equal(body.productionDatabaseBasis, "netlify-deploy");
+    assert.equal(body.productionBranchPinned, true);
+    assert.equal(body.isProductionBranch, false);
+    assert.equal(body.productionDatabase, false, "its branch ID differs from the pinned live ID");
+    assert.equal(body.productionDatabaseBasis, "branch-id");
     assert.equal(body.deployPreview, true);
+    assert.equal(body.switchedOn, false);
     assert.equal(body.cleaned, null);
     assert.deepEqual(leaks(JSON.stringify(body)), []);
     assert.deepEqual(await everything(), before);
   });
 
-  test("on the live site an admin sees the live branch ID (to pin in Stage 2), and nothing changes", async () => {
+  test("on the live site (even with the switch on) an admin sees the live branch ID matched by the pinned ID, and nothing changes", async () => {
     runAs(NOT_A_PREVIEW["live site"]);
     await setDbBranch(LIVE_DB);
     const before = await everything();
-    const body = await (await adminApi(new Request(`${SITE}/api/admin/database`, { headers: { Authorization: "Bearer admin.token" } }), { site: { url: SITE } } as any)).json();
+    const body = await (await adminGet("database")).json();
     assert.equal(body.branchId, LIVE_DB);
-    assert.equal(body.productionDatabase, true, "the published live site uses the live database");
-    assert.equal(body.productionDatabaseBasis, "netlify-deploy");
+    assert.equal(body.isProductionBranch, true);
+    assert.equal(body.productionDatabase, true);
+    assert.equal(body.productionDatabaseBasis, "branch-id");
     assert.equal(body.deployPreview, false);
     assert.equal(lastCleanupOutcome(), "not-a-deploy-preview");
     assert.deepEqual(await everything(), before);
   });
 
-  test("anywhere Netlify can't confirm (older production deploy, branch deploy, local, unknown): 'not confirmed', and nothing changes", async () => {
+  test("other contexts: the branch ID decides when reported, otherwise 'not confirmed'; nothing changes", async () => {
     for (const name of ["older (unpublished) production deploy", "branch deploy", "local development", "unknown context", "no deploy information"]) {
       runAs(NOT_A_PREVIEW[name]);
-      const before = await everything();
-      const body = await (await adminApi(new Request(`${SITE}/api/admin/database`, { headers: { Authorization: "Bearer admin.token" } }), { site: { url: SITE } } as any)).json();
-      assert.equal(body.productionDatabase, null, name);
-      assert.equal(body.productionDatabaseBasis, null, name);
-      assert.equal(body.productionBranchPinned, false, name);
-      assert.deepEqual(await everything(), before, name);
+      for (const [branch, expected] of [[LIVE_DB, true], [PREVIEW_DB, false], [null, null]] as const) {
+        await setDbBranch(branch);
+        const before = await everything();
+        const body = await (await adminGet("database")).json();
+        assert.equal(body.productionDatabase, expected, `${name}, ${branch}`);
+        assert.equal(body.productionDatabaseBasis, expected === null ? null : "branch-id", `${name}, ${branch}`);
+        assert.equal(body.productionBranchPinned, true, name);
+        assert.deepEqual(await everything(), before, name);
+      }
     }
   });
 
