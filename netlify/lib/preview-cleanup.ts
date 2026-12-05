@@ -21,13 +21,23 @@ import { db } from "../../db/index.js";
 import { siteSettings } from "../../db/schema.js";
 import { isLiveDeploy } from "./email-templates.js";
 
-// The live (production) database's branch ID, e.g. "br-...". Stage 2 pins it here after
-// it has been read from the live site's Admin (Orders tab). While empty, the clean-up
-// refuses to run anywhere.
-export const PRODUCTION_DB_BRANCH_ID = "";
+// The live (production) database's branch ID, read from the live site's Admin (Orders
+// tab) and verified by the site owner. The clean-up never runs on a database reporting it.
+export const PRODUCTION_DB_BRANCH_ID = "br-mute-tree-am8u4dkc";
 
 // Shape of a database branch ID as reported by the database server
 export const BRANCH_ID = /^br-[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+// Startup check of the pinned ID. Returns it if its format is valid, otherwise "" and
+// logs an error. "" makes the clean-up refuse everywhere (before touching the database);
+// it never stops the site itself from starting, so checkout and Admin keep working.
+export function checkedProductionBranchId(id: unknown): string {
+  if (typeof id === "string" && BRANCH_ID.test(id)) return id;
+  console.error(`Preview clean-up disabled: the pinned production database branch ID is ${typeof id === "string" && id !== "" ? "invalid" : "missing"}`);
+  return "";
+}
+// Checked once, when this module loads
+export const PINNED_PRODUCTION_DB_BRANCH_ID = checkedProductionBranchId(PRODUCTION_DB_BRANCH_ID);
 
 // Recorded in the preview database's site_settings once the clean-up has run. The live
 // database never has it, because the live site never runs the clean-up.
@@ -38,7 +48,7 @@ export type CleanupOutcome =
   | "already-cleaned" // done before in this preview database: nothing changed
   | "not-a-deploy-preview" // Lock 1 refused
   | "switched-off" // PREVIEW_CLEANUP_ENABLED isn't exactly "true"
-  | "production-id-not-pinned" // Stage 1: the live database's branch ID isn't in the code yet
+  | "production-id-not-pinned" // the pinned live database branch ID is missing or invalid
   | "branch-id-missing" // Lock 2 refused: the database didn't report a valid branch ID
   | "branch-id-is-production" // Lock 2 refused: this is the live database
   | "failed"; // something went wrong; the transaction was rolled back, nothing changed
@@ -59,7 +69,7 @@ const switchedOn = () => process.env.PREVIEW_CLEANUP_ENABLED === "true";
 function refusalBeforeDatabase(deploy: Deploy, productionBranchId: string): CleanupOutcome | null {
   if (!isGenuineDeployPreview(deploy)) return "not-a-deploy-preview";
   if (!switchedOn()) return "switched-off";
-  if (!BRANCH_ID.test(productionBranchId)) return "production-id-not-pinned";
+  if (typeof productionBranchId !== "string" || !BRANCH_ID.test(productionBranchId)) return "production-id-not-pinned";
   return null;
 }
 
@@ -74,8 +84,9 @@ async function reportedBranchId(q: { execute: (query: any) => Promise<any> }): P
 class Refused extends Error { constructor(public outcome: CleanupOutcome) { super(outcome); } }
 
 // Runs the clean-up if, and only if, both locks agree. `productionBranchId` is the
-// pinned constant in real use; tests pass a stand-in to exercise every path.
-export async function runPreviewCleanup(productionBranchId: string = PRODUCTION_DB_BRANCH_ID): Promise<CleanupOutcome> {
+// pinned constant (as checked at startup) in real use; tests pass others to exercise
+// every refusal path.
+export async function runPreviewCleanup(productionBranchId: string = PINNED_PRODUCTION_DB_BRANCH_ID): Promise<CleanupOutcome> {
   const deploy = currentDeploy();
   const early = refusalBeforeDatabase(deploy, productionBranchId);
   if (early) return early;
@@ -150,16 +161,18 @@ export async function ensurePreviewCleanup(): Promise<CleanupOutcome> {
   return (last = outcome);
 }
 export const lastCleanupOutcome = () => last;
+// Tests only: forget what this instance has already settled
+export const resetCleanupStateForTests = () => { settled = null; last = null; };
 
 // Read-only status for the admin Orders tab: the branch ID this deploy's database
-// reports (to pin in Stage 2) and where the clean-up stands. Changes nothing.
+// reports and where the clean-up stands. Changes nothing.
 export async function cleanupStatus() {
   const deploy = currentDeploy();
   const branchId = await reportedBranchId(db).catch(() => "");
   const [marker] = await db.select({ value: siteSettings.value }).from(siteSettings).where(eq(siteSettings.key, MARKER_KEY)).catch(() => []);
   const m: any = marker?.value || null;
-  const pinned = BRANCH_ID.test(PRODUCTION_DB_BRANCH_ID);
-  const isProductionBranch = pinned && BRANCH_ID.test(branchId) ? branchId === PRODUCTION_DB_BRANCH_ID : null;
+  const pinned = BRANCH_ID.test(PINNED_PRODUCTION_DB_BRANCH_ID);
+  const isProductionBranch = pinned && BRANCH_ID.test(branchId) ? branchId === PINNED_PRODUCTION_DB_BRANCH_ID : null;
   // Whether this is the live (production) database, for display only (never used to
   // decide whether to clean up). Once pinned, the branch ID decides. Until then, only
   // what Netlify reports for this deploy: the published live site always uses the live
