@@ -2182,6 +2182,55 @@ body.viewer-open { overflow: hidden; }
   .header-instagram-icon { width: 28px; height: 28px; }
 }
 
+/* Homepage header SHOP shortcut: phones only (600px and below).
+   Hidden on tablet and desktop, which keep their existing header. */
+.header-shop { display: none; }
+@media (max-width: 600px) {
+  .site-header.has-shop-shortcut { column-gap: 8px; }
+  .has-shop-shortcut .nav-toggle { margin-left: auto; }
+  .header-shop {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    height: 44px;
+    padding: 0 15px;
+    border: 1px solid #5f9a3e;
+    border-radius: 10px;
+    background: linear-gradient(180deg, #2f6424 0%, #1f4a19 55%, #183c14 100%);
+    box-shadow: inset 0 0 0 1px rgba(150, 205, 110, .14), inset 0 1px 0 rgba(255, 255, 255, .14), 0 2px 8px rgba(0, 0, 0, .35);
+    color: #fff;
+    font-size: 13px;
+    font-weight: bold;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    text-decoration: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: background .25s, border-color .25s, transform .15s;
+  }
+  .header-shop:hover { border-color: #7bb756; background: linear-gradient(180deg, #367129 0%, #24541d 55%, #1c4417 100%); }
+  .header-shop:active { transform: scale(.97); }
+  .header-shop:focus-visible { outline: 2px solid var(--gold-light); outline-offset: 2px; }
+}
+/* Narrow phones: a slightly smaller logo so the SHOP button fits beside it */
+@media (max-width: 430px) {
+  .site-header.has-shop-shortcut { padding-left: 4.5%; padding-right: 4.5%; }
+  .has-shop-shortcut .logo img { width: 100px; }
+  .header-shop { padding: 0 13px; letter-spacing: 1.5px; }
+}
+@media (max-width: 380px) {
+  .site-header.has-shop-shortcut { column-gap: 6px; }
+  .has-shop-shortcut .logo img { width: 92px; }
+  .header-shop { padding: 0 11px; font-size: 12px; }
+}
+@media (max-width: 365px) {
+  .has-shop-shortcut .logo img { width: 86px; }
+}
+@media (max-width: 340px) {
+  .has-shop-shortcut .logo img { width: 78px; }
+  .header-shop { padding: 0 9px; font-size: 11px; letter-spacing: 1px; }
+}
+
 /* =========================================================
    Shop, basket & checkout
    Uses the existing colours, type and components. Only the
@@ -2288,6 +2337,54 @@ body.viewer-open { overflow: hidden; }
   margin: -2px 0 12px;
 }
 .buy-form textarea { min-height: 110px; }
+/* WhatsApp design enquiry (Personalised Oak Name Sign page only) */
+.whatsapp-design {
+  padding: 22px 22px 24px;
+  border: 1px solid rgba(95, 154, 62, .45);
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(47, 100, 36, .16), rgba(24, 60, 20, .08));
+}
+.whatsapp-design-title {
+  margin: 0 0 10px;
+  font-size: 18px;
+  font-weight: normal;
+  line-height: 1.35;
+  color: var(--text);
+}
+.whatsapp-design p {
+  margin: 0 0 18px;
+  color: var(--text-soft);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.whatsapp-design-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 22px;
+  border: 1px solid #5f9a3e;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #2f6424 0%, #1f4a19 55%, #183c14 100%);
+  box-shadow: inset 0 0 0 1px rgba(150, 205, 110, .14), inset 0 1px 0 rgba(255, 255, 255, .14), 0 2px 8px rgba(0, 0, 0, .35);
+  color: #fff;
+  font-size: 13px;
+  font-weight: bold;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  text-decoration: none;
+  transition: background .25s, border-color .25s, transform .15s;
+}
+.whatsapp-design-button svg { flex-shrink: 0; }
+.whatsapp-design-button:hover { border-color: #7bb756; background: linear-gradient(180deg, #367129 0%, #24541d 55%, #1c4417 100%); }
+.whatsapp-design-button:active { transform: scale(.98); }
+.whatsapp-design-button:focus-visible { outline: 2px solid var(--gold-light); outline-offset: 2px; }
+@media (max-width: 520px) {
+  .whatsapp-design { padding: 18px 16px 20px; }
+  .whatsapp-design-title { font-size: 17px; }
+  .whatsapp-design-button { width: 100%; }
+}
 .buy-row {
   display: flex;
   align-items: flex-end;
