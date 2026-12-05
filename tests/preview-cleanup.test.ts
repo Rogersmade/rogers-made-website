@@ -325,6 +325,8 @@ describe("admin database status (read-only, admins only)", () => {
     assert.equal(body.branchId, PREVIEW_DB);
     assert.equal(body.productionBranchPinned, false);
     assert.equal(body.isProductionBranch, null);
+    assert.equal(body.productionDatabase, false, "a Deploy Preview uses its own copy");
+    assert.equal(body.productionDatabaseBasis, "netlify-deploy");
     assert.equal(body.deployPreview, true);
     assert.equal(body.cleaned, null);
     assert.deepEqual(leaks(JSON.stringify(body)), []);
@@ -337,8 +339,34 @@ describe("admin database status (read-only, admins only)", () => {
     const before = await everything();
     const body = await (await adminApi(new Request(`${SITE}/api/admin/database`, { headers: { Authorization: "Bearer admin.token" } }), { site: { url: SITE } } as any)).json();
     assert.equal(body.branchId, LIVE_DB);
+    assert.equal(body.productionDatabase, true, "the published live site uses the live database");
+    assert.equal(body.productionDatabaseBasis, "netlify-deploy");
     assert.equal(body.deployPreview, false);
     assert.equal(lastCleanupOutcome(), "not-a-deploy-preview");
     assert.deepEqual(await everything(), before);
+  });
+
+  test("anywhere Netlify can't confirm (older production deploy, branch deploy, local, unknown): 'not confirmed', and nothing changes", async () => {
+    for (const name of ["older (unpublished) production deploy", "branch deploy", "local development", "unknown context", "no deploy information"]) {
+      runAs(NOT_A_PREVIEW[name]);
+      const before = await everything();
+      const body = await (await adminApi(new Request(`${SITE}/api/admin/database`, { headers: { Authorization: "Bearer admin.token" } }), { site: { url: SITE } } as any)).json();
+      assert.equal(body.productionDatabase, null, name);
+      assert.equal(body.productionDatabaseBasis, null, name);
+      assert.equal(body.productionBranchPinned, false, name);
+      assert.deepEqual(await everything(), before, name);
+    }
+  });
+
+  test("the Admin page always loads this deploy's Admin script, never an older cached copy", async () => {
+    const { readFileSync } = await import("node:fs");
+    const html = readFileSync(new URL("../admin/index.html", import.meta.url), "utf8");
+    const toml = readFileSync(new URL("../netlify.toml", import.meta.url), "utf8");
+    assert.match(html, /<script src="\/assets\/js\/admin\.js\?v=ADMIN_ASSET_VERSION"><\/script>/);
+    assert.match(html, /href="\/assets\/css\/admin\.css\?v=ADMIN_ASSET_VERSION"/);
+    assert.match(toml, /s\/ADMIN_ASSET_VERSION\/\$\{COMMIT_REF:-[^}]*\}\}?\/g\\" dist\/admin\/index\.html/);
+    // The status line sits at the top of the Orders tab, inside the signed-in Admin only
+    assert.ok(html.indexOf("data-db-status") > html.indexOf('data-view="orders"'));
+    assert.ok(html.indexOf("data-db-status") < html.indexOf("data-order-list"));
   });
 });

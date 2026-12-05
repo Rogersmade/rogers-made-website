@@ -2,8 +2,10 @@
 # files into "dist", so server code, database files, tests and project files
 # are never part of the public deployment. Functions (netlify/functions) and
 # database migrations (netlify/database) are still read from the project folder.
+# The Admin page asks for its script and styles with this deploy's commit as a version,
+# so browsers never keep using an older Admin script cached under /assets/*.
 [build]
-  command = "rm -rf dist && mkdir dist && cp -R *.html admin assets favicon.ico robots.txt dist/"
+  command = "rm -rf dist && mkdir dist && cp -R *.html admin assets favicon.ico robots.txt dist/ && sed -i \"s/ADMIN_ASSET_VERSION/${COMMIT_REF:-${DEPLOY_ID:-dev}}/g\" dist/admin/index.html"
   publish = "dist"
 
 [[headers]]
