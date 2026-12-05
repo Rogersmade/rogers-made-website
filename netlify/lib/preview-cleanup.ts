@@ -19,6 +19,7 @@
 import { eq, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { siteSettings } from "../../db/schema.js";
+import { isLiveDeploy } from "./email-templates.js";
 
 // The live (production) database's branch ID, e.g. "br-...". Stage 2 pins it here after
 // it has been read from the live site's Admin (Orders tab). While empty, the clean-up
@@ -158,10 +159,19 @@ export async function cleanupStatus() {
   const [marker] = await db.select({ value: siteSettings.value }).from(siteSettings).where(eq(siteSettings.key, MARKER_KEY)).catch(() => []);
   const m: any = marker?.value || null;
   const pinned = BRANCH_ID.test(PRODUCTION_DB_BRANCH_ID);
+  const isProductionBranch = pinned && BRANCH_ID.test(branchId) ? branchId === PRODUCTION_DB_BRANCH_ID : null;
+  // Whether this is the live (production) database, for display only (never used to
+  // decide whether to clean up). Once pinned, the branch ID decides. Until then, only
+  // what Netlify reports for this deploy: the published live site always uses the live
+  // database and a Deploy Preview its own copy. Anything else: not known (null).
+  const productionDatabase = isProductionBranch !== null ? isProductionBranch
+    : isLiveDeploy(deploy as any) ? true : isGenuineDeployPreview(deploy) ? false : null;
   return {
     branchId: BRANCH_ID.test(branchId) ? branchId : null,
     productionBranchPinned: pinned,
-    isProductionBranch: pinned && BRANCH_ID.test(branchId) ? branchId === PRODUCTION_DB_BRANCH_ID : null,
+    isProductionBranch,
+    productionDatabase,
+    productionDatabaseBasis: productionDatabase === null ? null : isProductionBranch !== null ? "branch-id" : "netlify-deploy",
     deployPreview: isGenuineDeployPreview(deploy),
     switchedOn: switchedOn(),
     lastOutcome: last,

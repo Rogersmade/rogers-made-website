@@ -727,21 +727,39 @@
     el.className = "a-pay-mode is-" + (mode || "unknown");
   }
 
-  // Which database branch this deploy uses and where the preview clean-up stands
-  // (read-only, from the server). Never blocks the Orders tab if it can't load.
+  // Which database this deploy uses, whether it's the live one, and where the preview
+  // clean-up stands (read-only, admins only, from the server). Never blocks the Orders
+  // tab; if it can't load, it says so instead of staying hidden.
+  function databaseStatusLines(d) {
+    var production = d.productionDatabase === true
+      ? "Production database: yes, this is the live database" + (d.productionDatabaseBasis === "branch-id" ? " (its branch ID matches the pinned live ID)." : " (Netlify reports this as the published live site).")
+      : d.productionDatabase === false
+        ? "Production database: no, this is a separate copy" + (d.productionDatabaseBasis === "branch-id" ? " (its branch ID differs from the pinned live ID)." : " (Netlify reports this as a Deploy Preview).")
+        : "Production database: not confirmed for this deploy.";
+    var cleanup;
+    if (d.cleaned) cleanup = "Preview data clean-up: done (" + d.cleaned.orders + " orders and " + d.cleaned.emails + " email records now hold test data).";
+    else if (!d.productionBranchPinned) cleanup = "Preview data clean-up: not active yet (the live database's branch ID hasn't been pinned).";
+    else if (d.isProductionBranch) cleanup = "Preview data clean-up: never runs here (this is the live database).";
+    else if (!d.deployPreview) cleanup = "Preview data clean-up: doesn't run here (not a deploy preview).";
+    else if (!d.switchedOn) cleanup = "Preview data clean-up: switched off.";
+    else cleanup = "Preview data clean-up: waiting to run.";
+    return ["Database branch ID: " + (d.branchId || "not reported"), production, cleanup];
+  }
   function loadDatabaseStatus() {
-    return api("database").then(function (d) {
-      var el = $("[data-db-status]");
-      var status;
-      if (d.cleaned) status = "Preview data clean-up: done (" + d.cleaned.orders + " orders and " + d.cleaned.emails + " email records now hold test data).";
-      else if (!d.productionBranchPinned) status = "Preview data clean-up: not active yet (the live database's branch ID hasn't been pinned).";
-      else if (d.isProductionBranch) status = "This is the live database. The preview data clean-up never runs here.";
-      else if (!d.deployPreview) status = "Preview data clean-up: doesn't run here (not a deploy preview).";
-      else if (!d.switchedOn) status = "Preview data clean-up: switched off.";
-      else status = "Preview data clean-up: waiting to run.";
-      el.textContent = "Database branch ID: " + (d.branchId || "not reported") + ". " + status;
+    var el = $("[data-db-status]");
+    function showLines(lines) {
+      el.textContent = "";
+      lines.forEach(function (line, i) {
+        if (i) el.appendChild(document.createElement("br"));
+        el.appendChild(document.createTextNode(line));
+      });
       el.hidden = false;
-    }).catch(function () {});
+    }
+    return api("database").then(function (d) { showLines(databaseStatusLines(d || {})); })
+      .catch(function (err) {
+        if (err && (err.status === 401 || err.status === 403)) return;
+        showLines(["Database status couldn't be loaded. Use Refresh to try again."]);
+      });
   }
 
   function loadOrders() {

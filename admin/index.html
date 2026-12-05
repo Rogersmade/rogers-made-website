@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#11110f">
 <title>Admin | Rogers Made</title>
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
-<link rel="stylesheet" href="/assets/css/admin.css">
+<link rel="stylesheet" href="/assets/css/admin.css?v=ADMIN_ASSET_VERSION">
 </head>
 <body>
 
@@ -151,6 +151,8 @@
       <span>This is not the live site. Every email sent from here goes only to <b data-test-recipient>rogersrestore43@outlook.com</b> with [TEST] in the subject. Customers never receive emails from this site.</span>
     </div>
     <p class="a-pay-mode" role="status" data-payment-mode hidden></p>
+    <!-- Read-only, admins only: which database this deploy uses, whether it's the live one, and the preview clean-up status -->
+    <p class="a-pay-mode" role="status" data-db-status hidden></p>
     <!-- Shown when the server hides customer details (every site except the published live one) -->
     <p class="a-pay-mode is-test" role="status" data-customer-hidden hidden>Customer details are hidden here. This isn't the live site, and its orders are a copy of real customers' orders, so names, emails, phone numbers, addresses and notes are only shown on the live site's admin. Payment, stock, order status and tracking all work as normal.</p>
     <p class="a-muted a-small a-test-email-note">"Send test email" sends a sample order confirmation, and "Send test dispatch email" a sample dispatch email with a sample carrier and tracking number. Both use a made-up order and go only to <span data-test-recipient>rogersrestore43@outlook.com</span>. Neither changes any order, payment, stock or order status.</p>
@@ -164,8 +166,6 @@
     </div>
 
     <ul class="a-orders" data-order-list></ul>
-    <!-- Read-only: which database this deploy uses and the preview clean-up status -->
-    <p class="a-muted a-small" role="status" data-db-status hidden></p>
     <p class="a-muted a-small a-orders-note">Orders appear here as soon as a customer starts checkout. Only orders Stripe has confirmed as <strong>Paid</strong> reduce stock and can be moved through New → Processing → Dispatched → Completed.</p>
   </section>
 
@@ -226,6 +226,6 @@
   <p class="a-loading" data-view="loading">Loading…</p>
 </main>
 
-<script src="/assets/js/admin.js"></script>
+<script src="/assets/js/admin.js?v=ADMIN_ASSET_VERSION"></script>
 </body>
 </html>
