@@ -21,6 +21,7 @@ import { db } from "../../db/index.js";
 import { orders, products, type OrderItem } from "../../db/schema.js";
 import { json } from "../lib/shared.js";
 import { isLiveSite } from "../lib/deploy.js";
+import { ensurePreviewCleanup } from "../lib/preview-cleanup.js";
 import { SESSION_MINUTES, STALE_AFTER_MS, paymentMode, releaseOwnCheckout, resolveStaleReservations, stripeKey } from "../lib/orders.js";
 
 class Refusal extends Error { constructor(msg: string, public status: number) { super(msg); } }
@@ -94,6 +95,10 @@ export default async (req: Request) => {
   // if unpaid). On the live site the scheduled release-stale-reservations function does
   // this every 15 minutes; Netlify doesn't run scheduled functions anywhere else, so
   // previews and local development still check here (always Stripe test mode there).
+  // Deploy previews only: replaces copied customer details with test data, once per
+  // preview database, before this checkout's order is saved (see lib/preview-cleanup.ts).
+  await ensurePreviewCleanup();
+
   if (!isLiveSite()) await resolveStaleReservations().catch((err) => console.error("stale reservation check failed", err));
 
   // Retrying from the same browser: replace this customer's own earlier checkout. The
