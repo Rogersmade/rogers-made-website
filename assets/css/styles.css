@@ -1179,6 +1179,12 @@ nav a[aria-current="page"] {
   color: var(--text);
   text-shadow: 0 1px 8px rgba(0, 0, 0, .6);
 }
+/* The label link stretches over the whole tile, so the full photo is clickable */
+.collection-tile-link { text-decoration: none; }
+.collection-tile-link::after { content: ""; position: absolute; inset: 0; z-index: 1; }
+.collection-tile-link:focus-visible { outline: none; }
+.collection-tile-link:focus-visible::after { outline: 2px solid var(--gold-light); outline-offset: -2px; }
+.collection-tile:focus-within { border-color: var(--bronze); }
 @media (hover: hover) and (min-width: 801px) {
   .collection-tile:hover { border-color: var(--bronze); }
   .collection-tile:hover img { transform: scale(1.05); }
