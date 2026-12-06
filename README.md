@@ -10,6 +10,7 @@ A fast, static website for Rogers Made, hosted on Netlify with no build step. Cu
 | --- | --- | --- |
 | Home | `index.html` | Hero, collection tiles (photos in `assets/images/collection/`), enquiry form |
 | Workshop | `workshop.html` | The four stages of making and the workshop story (photos in `assets/images/workshop/`) |
+| Past Projects | `past-projects.html` | Photo gallery of past work (3 columns on desktop, 2 on mobile; click a photo to see it larger). Photos are managed in the admin |
 | My Story | `my-story.html` | The story behind Rogers Made (photos in `assets/images/story/`) |
 | Shop | `shop.html` | All products, filterable by category (e.g. `/shop?category=lamps`) |
 | Product | `product.html` | One product, e.g. `/product?id=personalised-oak-keyring`: photos, price, delivery, stock, personalisation box, quantity and Add to basket |
@@ -41,13 +42,14 @@ Emails are sent through Resend from `Rogers Made <orders@rogersmade.co.uk>`, wit
 - **Send test email** (Orders tab) sends a sample confirmation for a made-up order to `rogersrestore43@outlook.com`, marked `[TEST]`. It reads and changes nothing in the database. The Orders tab shows a **TEST MODE** banner on every site except the live one.
 - The Orders tab shows whether each email was sent.
 
-## Admin dashboard (products, orders & homepage video)
+## Admin dashboard (products, orders, homepage video & past projects)
 
 Go to **/admin/** and log in. From there you can:
 
 - **Products:** add, edit and delete products; change names, descriptions, prices, delivery costs, stock and the personalisation box; upload up to 5 photos per product (resized automatically before upload). Saving updates the live shop straight away.
 - **Orders:** every checkout, newest first, with the order reference, date, customer name, email, phone (if given), delivery address, products, quantities, personalisation, subtotal, delivery and total. Filter by payment status (Paid, Pending, Failed, Refunded) and move paid orders through **New → Processing → Dispatched → Completed** (Dispatched emails the customer, with optional tracking details). The tab shows how many paid orders are still New.
 - **Homepage Video:** switch the video banner on or off, preview a replacement MP4 before publishing it, publish it, or go back to the original workshop video.
+- **Past Projects:** the photo gallery on `/past-projects` (up to 60 photos, no captions). Upload one or several photos at once (new ones appear first), replace or delete any photo, and see how many of the 60 spaces are used. Photos are resized in the browser before upload, like product photos, and the page serves right-sized versions through Netlify Image CDN. They are stored in the same Netlify Blobs storage as product photos (served from `/uploads/…`); the ordered list is the `past_projects` row in `site_settings`. Changes show on the page straight away (`/api/past-projects.json`, cache tag `past-projects`). Off the live site, uploads stay in that deploy's own storage and live photo files are never deleted.
 
 How it works:
 

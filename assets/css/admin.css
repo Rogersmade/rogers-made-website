@@ -215,3 +215,17 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--g
 .a-pay-mode.is-live { border-color: var(--ok); }
 .a-pay-mode.is-test { border-color: var(--gold); }
 .a-pay-mode.is-unavailable { border-color: var(--danger); color: var(--danger); }
+
+/* Past Projects gallery */
+.a-pp-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 10px; }
+.a-pp-head > div { flex: 1; min-width: 200px; }
+.a-pp-meter { max-width: 320px; margin: 8px 0 0; }
+.a-pp-head .a-upload { margin: 0; }
+.a-pp-photos { margin-top: 0; }
+.a-pp-photos .a-photo-tools { flex-wrap: nowrap; }
+.a-pp-replace { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 34px; margin: 0; color: var(--soft); font: 400 13px Arial, sans-serif; cursor: pointer; border-radius: 3px; }
+.a-pp-replace:hover { background: var(--line-soft); color: var(--text); }
+.a-pp-replace:focus-within { outline: 2px solid var(--gold); outline-offset: -2px; }
+.a-pp-photos [data-pp-delete] { color: var(--danger); }
+.is-disabled { opacity: .5; pointer-events: none; }
+.a-pp-empty { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 6px; }

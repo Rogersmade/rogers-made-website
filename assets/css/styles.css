@@ -2879,3 +2879,87 @@ body.viewer-open { overflow: hidden; }
 .footer-legal a { color: var(--text-soft); text-decoration: none; }
 .footer-legal a:hover, .footer-legal a:focus-visible { color: var(--gold-light); text-decoration: underline; }
 .form-note a { color: var(--gold-light); }
+
+/* Top navigation: room for the Past Projects link on narrower desktop screens.
+   Link names never break across two lines. (Phones and tablets use the slide-out menu.) */
+.site-nav a { white-space: nowrap; }
+@media (min-width: 861px) and (max-width: 1240px) {
+  .site-nav a { margin-left: 14px; font-size: 13px; }
+  .header-basket { margin-left: 16px; padding-left: 16px; }
+}
+/* Narrowest desktop screens: the Instagram and Basket links show just their icons
+   (as the basket already does on phones; both links keep their full accessible names) */
+@media (min-width: 861px) and (max-width: 1000px) {
+  .header-instagram-name,
+  .header-basket-label { display: none; }
+}
+
+/* =========================================================
+   Past Projects gallery (past-projects.html only)
+   Three columns on desktop, two on mobile. Only uploaded
+   photos are shown; photos open in the full-screen viewer.
+   ========================================================= */
+
+.pp-section { padding-top: 70px; }
+.pp-grid {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 22px;
+  max-width: 1200px;
+  margin: 0 auto;
+}
+.pp-item { position: relative; }
+.pp-open {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid var(--line);
+  background: var(--card);
+  overflow: hidden;
+  cursor: zoom-in;
+  transition: border-color .3s;
+}
+/* Fine gold frame inside each photo, brighter on hover */
+.pp-open::after {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border: 1px solid rgba(196, 154, 108, .28);
+  pointer-events: none;
+  transition: border-color .3s, inset .3s var(--ease);
+}
+.pp-open img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 1s var(--ease), filter .4s;
+  filter: brightness(.94) saturate(.96);
+}
+.pp-open:hover,
+.pp-open:focus-visible { border-color: var(--gold); }
+.pp-open:hover::after,
+.pp-open:focus-visible::after { border-color: rgba(208, 170, 125, .7); inset: 10px; }
+.pp-open:hover img,
+.pp-open:focus-visible img { transform: scale(1.04); filter: none; }
+.pp-open:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+.pp-empty {
+  text-align: center;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.7;
+  padding: 30px 0 10px;
+}
+
+@media (max-width: 1100px) {
+  .pp-grid { gap: 16px; }
+}
+@media (max-width: 700px) {
+  .pp-section { padding: 44px 5% 70px; }
+  .pp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .pp-open::after { inset: 5px; }
+  .pp-open:hover::after, .pp-open:focus-visible::after { inset: 6px; }
+}

@@ -5,7 +5,7 @@ import type { Config } from "@netlify/functions";
 import { listProducts } from "../lib/shared.js";
 
 const BASE = "https://rogersmade.co.uk";
-const PAGES = ["/", "/shop", "/workshop", "/my-story", "/delivery-returns", "/terms", "/privacy"];
+const PAGES = ["/", "/shop", "/workshop", "/past-projects", "/my-story", "/delivery-returns", "/terms", "/privacy"];
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 export default async () => {

@@ -17,6 +17,7 @@
     <button type="button" class="a-tab is-active" data-tab="products">Products</button>
     <button type="button" class="a-tab" data-tab="orders">Orders <span class="a-tab-count" data-new-orders hidden></span></button>
     <button type="button" class="a-tab" data-tab="video">Homepage Video</button>
+    <button type="button" class="a-tab" data-tab="past-projects">Past Projects</button>
   </nav>
   <div class="a-header-end" data-when="in" hidden>
     <a class="a-link" href="/" target="_blank" rel="noopener">View site</a>
@@ -221,6 +222,33 @@
         </div>
       </div>
     </div>
+  </section>
+
+  <!-- Past Projects gallery -->
+  <section data-view="past-projects" hidden>
+    <div class="a-bar">
+      <div>
+        <h1>Past Projects</h1>
+        <p class="a-muted">The photo gallery on the <a class="a-link" href="/past-projects" target="_blank" rel="noopener">Past Projects page</a>. Changes appear on the website straight away.</p>
+      </div>
+    </div>
+
+    <div class="a-card">
+      <div class="a-pp-head">
+        <div>
+          <h2 data-pp-count>Loading…</h2>
+          <div class="a-progress a-pp-meter" aria-hidden="true"><span data-pp-meter></span></div>
+        </div>
+        <label class="a-btn a-btn-primary a-upload" data-pp-add>
+          + Upload photos
+          <input type="file" accept="image/jpeg,image/png,image/webp,image/*" multiple hidden data-pp-file>
+        </label>
+      </div>
+      <p class="a-muted a-small">Choose one or several photos at once. New photos appear first in the gallery. Large phone photos are fine: they're resized for fast loading before uploading, without visibly losing quality.</p>
+      <p class="a-small" role="status" aria-live="polite" data-pp-status hidden></p>
+    </div>
+
+    <ul class="a-photos a-pp-photos" data-pp-list></ul>
   </section>
 
   <p class="a-loading" data-view="loading">Loading…</p>

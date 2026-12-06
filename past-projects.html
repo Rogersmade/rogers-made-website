@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Past Projects | Rogers Made</title>
+<meta name="description" content="A gallery of past projects from the Rogers Made workshop in Wiltshire: handmade oak pieces, personalised signs, restored furniture and bespoke commissions.">
+<meta name="theme-color" content="#11110f">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Past Projects | Rogers Made">
+<meta property="og:description" content="A gallery of pieces made by hand in the Rogers Made workshop.">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="/assets/images/favicon-192.png" type="image/png" sizes="192x192">
+<link rel="apple-touch-icon" href="/assets/images/apple-touch-icon.png">
+<script>document.documentElement.classList.add("js")</script>
+<link rel="stylesheet" href="/assets/css/styles.css">
+</head>
+
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <a class="logo" href="/" aria-label="Rogers Made home"><img src="/assets/images/brand/rogers-made-logo-320.webp" srcset="/assets/images/brand/rogers-made-logo-160.webp 160w, /assets/images/brand/rogers-made-logo-320.webp 320w, /assets/images/brand/rogers-made-logo-480.webp 480w, /assets/images/brand/rogers-made-logo-640.webp 640w" sizes="(max-width: 800px) 128px, 170px" width="160" height="157" alt="Rogers Made"></a>
+  <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Open menu"><span></span></button>
+  <nav class="site-nav" id="site-nav" aria-label="Main">
+    <a href="/">Home</a>
+    <a href="/shop">Shop</a>
+    <a href="/workshop">Workshop</a>
+    <a href="/past-projects" aria-current="page">Past Projects</a>
+    <a href="/my-story">My Story</a>
+    <a href="/#contact">Contact</a>
+  </nav>
+</header>
+<div class="nav-backdrop" aria-hidden="true"></div>
+
+<main id="main">
+
+<!-- PAST PROJECTS — heading (same treatment as the Workshop and My Story pages) -->
+<section class="page-hero wk-hero">
+  <div class="breadcrumb"><a href="/">Home</a><span>/</span>Past Projects</div>
+  <div class="eyebrow">From the workshop</div>
+  <h1>Past Projects</h1>
+  <div class="wk-ornament" aria-hidden="true"><span></span><i></i><span></span></div>
+</section>
+
+<!-- Photos are added, replaced and deleted in the admin (Past Projects tab).
+     Only uploaded photos are shown; there are no empty spaces. -->
+<section class="section pp-section" aria-label="Past projects gallery">
+  <ul class="pp-grid" data-past-projects aria-busy="true"></ul>
+  <p class="pp-empty" data-past-projects-empty hidden>New photographs of past projects are coming soon.</p>
+  <noscript><p class="pp-empty">Please turn on JavaScript to see the gallery.</p></noscript>
+</section>
+
+</main>
+
+<footer class="site-footer site-footer-minimal">
+  <div class="footer-bottom">
+    <a class="logo" href="/" aria-label="Rogers Made home"><img src="/assets/images/brand/rogers-made-logo-160.webp" srcset="/assets/images/brand/rogers-made-logo-160.webp 160w, /assets/images/brand/rogers-made-logo-320.webp 320w" sizes="64px" width="160" height="157" alt="Rogers Made" loading="lazy"></a>
+    <div>&copy; <span data-year>2026</span> Rogers Made. Made with care, in my workshop.</div>
+    <nav class="footer-legal" aria-label="Legal"><a href="/delivery-returns">Delivery &amp; Returns</a><a href="/terms">Terms of Sale</a><a href="/privacy">Privacy</a><a href="/#contact">Contact</a></nav>
+  </div>
+</footer>
+
+<script src="/assets/js/settings.js"></script>
+<script src="/api/shop-data.js"></script>
+<script src="/assets/js/main.js"></script>
+</body>
+</html>
