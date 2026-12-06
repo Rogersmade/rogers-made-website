@@ -801,6 +801,7 @@
     if (e.status === "sent") return '<span class="a-o-email is-sent">Sent</span> ' + esc(when(e.sentAt)) + to;
     if (e.status === "skipped") return '<span class="a-o-email is-skipped">Not sent</span> <span class="a-muted">' + esc(e.error || "") + '</span>';
     if (e.status === "failed") return '<span class="a-o-email is-failed">Not sent yet</span> <span class="a-muted">Retrying automatically</span>' + (e.error ? ' <span class="a-muted" title="' + esc(e.error) + '">(details)</span>' : "");
+    if (e.status === "queued") return '<span class="a-muted">Waiting to send</span>';
     return '<span class="a-muted">Sending…</span>';
   }
 
@@ -833,10 +834,19 @@
           '</div></fieldset>'
       : "";
 
+    // One pair of refund emails per refund recorded from Stripe (full or partial), oldest first
+    var refundEmails = Object.keys(o.emails || {}).filter(function (key) {
+      var e = o.emails[key];
+      return e && e.refund && (e.kind === "refund" || e.kind === "refund_owner");
+    }).map(function (key) {
+      var e = o.emails[key];
+      var what = (e.refund.full ? "full refund" : "partial refund") + ", " + pounds(e.refund.amount);
+      return '<li>' + (e.kind === "refund" ? "Refund email" : "Your refund notification") + ' (' + esc(what) + '): ' + emailNote(e, e.kind) + '</li>';
+    });
     var emails = paid ? '<div class="a-o-emails"><h3>Customer emails</h3><ul>' +
       [["confirmation", "Order confirmation"], ["owner_copy", "Your copy"], ["dispatch", "Dispatch email"]].map(function (k) {
         return '<li>' + k[1] + ': ' + emailNote((o.emails || {})[k[0]], k[0]) + '</li>';
-      }).join("") + '</ul></div>' : "";
+      }).join("") + refundEmails.join("") + '</ul></div>' : "";
 
     return '<li class="a-order' + (paid ? "" : " is-unpaid") + '"><details data-order="' + esc(o.ref) + '"' + open + '>' +
       '<summary>' +

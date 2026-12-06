@@ -70,7 +70,10 @@ export const orders = pgTable("orders", {
 // sending, so each email goes out at most once even if Stripe repeats an event or
 // two requests arrive together. Failed sends are retried by retry-order-emails.
 // kind: confirmation (to the customer) | owner_copy (to Rogers Made) | dispatch
-// status: sending | sent | failed
+//       | refund (to the customer) | refund_owner (to Rogers Made)
+// Refund emails are one pair per refund: id = "<order ref>:refund:<total refunded in pence>".
+// status: queued | sending | sent | failed | skipped
+export type RefundEmailDetails = { amountPence: number; totalRefundedPence: number; full: boolean; refundedAt: string };
 export const orderEmails = pgTable("order_emails", {
   id: text().primaryKey(),
   orderId: text("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
@@ -84,4 +87,5 @@ export const orderEmails = pgTable("order_emails", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
   sentAt: timestamp("sent_at"),
+  details: jsonb().$type<RefundEmailDetails>(), // refund emails only: what this refund was
 });

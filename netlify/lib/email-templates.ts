@@ -1,7 +1,12 @@
 // Rogers Made order emails: who receives them and what they say.
 // Pure functions only (no database or network), so they can be tested directly.
 
-export type EmailKind = "confirmation" | "owner_copy" | "dispatch";
+export type EmailKind = "confirmation" | "owner_copy" | "dispatch" | "refund" | "refund_owner";
+
+// Private emails for Rogers Made only (customer contact details, Stripe references).
+// On every site these may only ever go to OWNER_EMAIL.
+export const OWNER_KINDS: readonly EmailKind[] = ["owner_copy", "refund_owner"];
+export const isOwnerKind = (kind: string) => (OWNER_KINDS as readonly string[]).includes(kind);
 
 export type EmailOrder = {
   id: string;
@@ -53,13 +58,14 @@ export const isLiveDeploy = (deploy: DeployInfo) => deploy?.context === "product
 export function recipientFor(kind: EmailKind, live: boolean, customerEmail: string, wasTest = false) {
   if (!live) return { to: TEST_RECIPIENT, test: true };
   if (wasTest) return null;
-  if (kind === "owner_copy") return { to: OWNER_EMAIL, test: false };
+  if (isOwnerKind(kind)) return { to: OWNER_EMAIL, test: false };
   const to = customerEmail.trim();
   return to ? { to, test: false } : null;
 }
 
-// The owner copy contains the customer's full contact details and payment reference,
-// so on every site it may only ever go to OWNER_EMAIL. Checked right before sending.
+// The owner copy and the owner refund notification contain the customer's full contact
+// details and payment reference, so on every site they may only ever go to OWNER_EMAIL.
+// Checked right before sending.
 export function assertOwnerCopyRecipient(to: string[]) {
   if (to.length !== 1 || to[0].trim().toLowerCase() !== OWNER_EMAIL) throw new Error("Blocked: owner copy addressed to someone other than the Rogers Made inbox");
 }
@@ -323,6 +329,94 @@ export function dispatchNotice(o: EmailOrder, opts: { test?: boolean } = {}): Em
   return {
     subject,
     html: layout({ preheader: hasTracking && number ? `Tracking number ${number}` : `Order ${o.id} has been dispatched`, title, body, banner: opts.test ? testBanner(o.email, o.customerName) : undefined }),
+    text,
+  };
+}
+
+/* ---------- Refund confirmation (customer) and owner refund notification ---------- */
+
+// One refund as recorded from Stripe. amountPence is what this refund added;
+// totalRefundedPence is everything refunded on the order so far, including this one.
+export type RefundInfo = { amountPence: number; totalRefundedPence: number; full: boolean; refundedAt: Date | string | null };
+
+export function refundNotice(o: EmailOrder, r: RefundInfo, opts: { forOwner?: boolean; test?: boolean } = {}): Email {
+  const owner = !!opts.forOwner;
+  const kindLabel = r.full ? "Full refund" : "Partial refund";
+  const amount = pounds(r.amountPence);
+  const soFar = `${pounds(r.totalRefundedPence)} of ${pounds(o.totalPence)}`;
+  const on = dateUK(r.refundedAt ? new Date(r.refundedAt) : null);
+  // A partial refund that wasn't the first one: say how much has been refunded in total
+  const showTotal = !r.full || r.totalRefundedPence !== r.amountPence;
+
+  const subject = (opts.test ? "[TEST] " : "") + (owner
+    ? `${kindLabel} ${amount} · order ${o.id} · ${o.customerName}`
+    : r.full ? `Your Rogers Made order ${o.id} has been refunded` : `Partial refund for your Rogers Made order ${o.id}`);
+  const title = owner
+    ? `${kindLabel} for order ${o.id}`
+    : r.full ? `Your refund is on its way, ${firstName(o.customerName)}.` : `A partial refund is on its way, ${firstName(o.customerName)}.`;
+
+  const row = (label: string, value: string) =>
+    `<tr><td style="padding:6px 12px 6px 0;font:14px/1.5 ${FONT};color:${C.soft};white-space:nowrap;vertical-align:top">${label}</td><td style="padding:6px 0;font:14px/1.5 ${FONT};color:${C.text}">${value}</td></tr>`;
+  const summary = `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 12px">${[
+    row("Order reference", `<strong style="color:${C.gold};font-family:'Courier New',monospace">${esc(o.id)}</strong>`),
+    owner ? row("Customer", esc(o.customerName)) : "",
+    row("Refund", `<strong>${kindLabel}</strong>`),
+    row(owner ? "This refund" : "Amount refunded", `<strong style="color:${C.gold}">${amount}</strong>`),
+    owner || showTotal ? row("Total refunded so far", soFar) : "",
+    row("Refunded on", esc(on)),
+  ].join("")}</table>`;
+
+  const pi = (o.paymentIntentId || "").trim();
+  const stripeUrl = owner ? stripePaymentUrl(pi, !!o.livemode) : "";
+
+  const body = [
+    owner
+      ? p(`Stripe has confirmed a <strong style="color:${C.text}">${kindLabel.toLowerCase()}</strong> of <strong style="color:${C.text}">${amount}</strong>. A refund email has been sent to <strong style="color:${C.text}">${esc(o.email)}</strong>.`)
+      : p(r.full
+          ? `I've refunded your order in full. I'm sorry it didn't work out this time.`
+          : `I've made a partial refund on your order. The rest of your order is unaffected.`),
+    summary,
+    owner
+      ? ""
+      : p(`The money goes back to the card or account you paid with. It normally takes around <strong style="color:${C.text}">5&ndash;10 working days</strong> to appear, depending on your bank or payment provider.`),
+    h2(owner ? "Order" : "Your order"),
+    itemsTable(o),
+    owner
+      ? h2("Customer") +
+        p(`${esc(o.customerName)}<br><a href="mailto:${esc(o.email)}" style="color:${C.gold}">${esc(o.email)}</a>${o.phone ? `<br>${esc(o.phone)}` : ""}`) +
+        h2("Stripe payment") +
+        p(`Payment ID: <strong style="color:${C.gold};font-family:'Courier New',monospace">${pi ? esc(pi) : "not recorded"}</strong>` +
+          (stripeUrl ? `<br><a href="${esc(stripeUrl)}" style="color:${C.gold}">View this payment in Stripe</a>` : pi ? "" : `<br>Search Stripe for order reference ${esc(o.id)}.`)) +
+        p(`Stock isn't put back automatically. If the item can be sold again, update its stock in the Products tab.`, `padding:10px 12px;border:1px solid ${C.line}`) +
+        p(`<a href="${esc(EMAIL_SITE_URL)}/admin/" style="color:${C.gold}">Open the Orders tab</a>`, "margin-top:24px")
+      : p("Questions about your refund? Just reply to this email and quote your order reference.", "margin-top:24px") +
+        p(`Thank you,<br><span style="color:${C.text}">Rogers Made</span>`),
+  ].join("\n");
+
+  const text = (opts.test ? (owner ? testText("the Rogers Made inbox") : testText(o.email, o.customerName)) : "") + [
+    owner
+      ? `${kindLabel} of ${amount} for order ${o.id}, confirmed by Stripe. A refund email has been sent to ${o.email}.`
+      : r.full ? `Hello ${firstName(o.customerName)}, I've refunded your Rogers Made order in full.` : `Hello ${firstName(o.customerName)}, I've made a partial refund on your Rogers Made order. The rest of your order is unaffected.`,
+    [
+      `Order reference: ${o.id}`,
+      owner ? `Customer: ${o.customerName}` : "",
+      `Refund: ${kindLabel}`,
+      `${owner ? "This refund" : "Amount refunded"}: ${amount}`,
+      owner || showTotal ? `Total refunded so far: ${soFar}` : "",
+      `Refunded on: ${on}`,
+    ].filter(Boolean).join("\n"),
+    owner ? "" : "The money goes back to the card or account you paid with. It normally takes around 5-10 working days to appear, depending on your bank or payment provider.",
+    `${owner ? "Order" : "Your order"}:\n${itemsText(o)}\nTotal paid: ${pounds(o.totalPence)}`,
+    owner ? `Customer contact: ${o.email}${o.phone ? ` / ${o.phone}` : ""}` : "",
+    owner ? `Stripe payment ID: ${pi || `not recorded (search Stripe for order reference ${o.id})`}${stripeUrl ? `\nView in Stripe: ${stripeUrl}` : ""}` : "",
+    owner ? "Stock isn't put back automatically. If the item can be sold again, update its stock in the Products tab." : "",
+    owner ? `Orders tab: ${EMAIL_SITE_URL}/admin/` : "Questions about your refund? Just reply to this email and quote your order reference.\n\nThank you,\nRogers Made",
+  ].filter(Boolean).join("\n\n");
+
+  const banner = opts.test ? (owner ? testBanner("the Rogers Made inbox") : testBanner(o.email, o.customerName)) : undefined;
+  return {
+    subject,
+    html: layout({ preheader: owner ? `${o.customerName} · ${amount} refunded` : `${amount} refunded for order ${o.id}`, title, body, banner }),
     text,
   };
 }
