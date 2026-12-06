@@ -15,6 +15,10 @@ import { emailMode, emailStatus, sendDispatchEmail, sendSampleConfirmation, send
 import { safeUrl } from "../lib/email-templates.js";
 import { isLiveSite } from "../lib/deploy.js";
 import { cleanupStatus, ensurePreviewCleanup } from "../lib/preview-cleanup.js";
+import {
+  PAST_PROJECTS_CACHE_TAG, PAST_PROJECTS_KEY, PAST_PROJECTS_MAX, cleanPastPhotos, getPastPhotos, isPastPhotoId,
+  type PastPhoto,
+} from "../lib/past-projects.js";
 
 type Admin = { id: string; email: string };
 
@@ -345,6 +349,55 @@ export default async (req: Request, context: Context) => {
       return json({ src: `/uploads/${key}` }, 201);
     }
 
+    /* Past Projects gallery (up to 60 photos, already resized in the browser) */
+    if (path === "past-projects" && method === "GET") return json(pastProjectsBody(await getPastPhotos()));
+
+    const pastMatch = /^past-projects(?:\/([^/]+))?$/.exec(path);
+    if (pastMatch && (method === "POST" || method === "PUT" || method === "DELETE")) {
+      // Older production deploys share the live database, so they can't change the gallery
+      const store = writableStore("product-photos");
+      if (!store) return json({ error: READ_ONLY_MESSAGE }, 409);
+      const id = pastMatch[1];
+
+      // Add a photo (shown first in the gallery)
+      if (!id && method === "POST") {
+        if ((await getPastPhotos()).length >= PAST_PROJECTS_MAX) return json({ error: GALLERY_FULL }, 409);
+        const key = await savePhoto(req, store);
+        if (key instanceof Response) return key;
+        const photo: PastPhoto = { id: crypto.randomUUID(), src: `/uploads/${key}`, addedAt: new Date().toISOString() };
+        const { after } = await changePastPhotos((list) => (list.length >= PAST_PROJECTS_MAX ? null : [photo, ...list]));
+        if (!after) { await store.delete(key); return json({ error: GALLERY_FULL }, 409); }
+        await refreshPastProjects();
+        return json({ ...pastProjectsBody(after), photo }, 201);
+      }
+
+      if (!id || !isPastPhotoId(id)) return json({ error: "Photo not found." }, 404);
+
+      // Replace a photo: the new one takes the same place in the gallery
+      if (method === "PUT") {
+        if (!(await getPastPhotos()).some((p) => p.id === id)) return json({ error: PHOTO_GONE }, 404);
+        const key = await savePhoto(req, store);
+        if (key instanceof Response) return key;
+        const src = `/uploads/${key}`;
+        const { before, after } = await changePastPhotos((list) =>
+          list.some((p) => p.id === id) ? list.map((p) => (p.id === id ? { ...p, src } : p)) : null);
+        if (!after) { await store.delete(key); return json({ error: PHOTO_GONE }, 404); }
+        await deletePhotos(uploadKeys(before.filter((p) => p.id === id).map((p) => p.src)));
+        await refreshPastProjects();
+        return json({ ...pastProjectsBody(after), photo: after.find((p) => p.id === id) });
+      }
+
+      // Delete a photo
+      if (method === "DELETE") {
+        const { before, after } = await changePastPhotos((list) =>
+          list.some((p) => p.id === id) ? list.filter((p) => p.id !== id) : null);
+        if (!after) return json({ error: PHOTO_GONE }, 404);
+        await deletePhotos(uploadKeys(before.filter((p) => p.id === id).map((p) => p.src)));
+        await refreshPastProjects();
+        return json(pastProjectsBody(after));
+      }
+    }
+
     /* Homepage video */
     if (path === "video" && method === "GET") return json({ video: await getVideoSettings() });
 
@@ -440,6 +493,47 @@ async function saveVideoSettings(value: object) {
   await db.insert(siteSettings).values({ key: "homepage_video", value })
     .onConflictDoUpdate({ target: siteSettings.key, set: { value, updatedAt: new Date() } });
   await refreshShop();
+}
+
+/* ---------- Past Projects gallery ---------- */
+
+const GALLERY_FULL = `All ${PAST_PROJECTS_MAX} spaces are in use. Delete or replace a photo to add another.`;
+const PHOTO_GONE = "That photo is no longer in the gallery. Please refresh the page.";
+
+const pastProjectsBody = (photos: PastPhoto[]) => ({ photos, max: PAST_PROJECTS_MAX, used: photos.length });
+
+// Saves one uploaded photo (the request body) as a new file. Returns its key, or the
+// error response to send back. Same checks as product photo uploads.
+async function savePhoto(req: Request, store: NonNullable<ReturnType<typeof writableStore>>): Promise<string | Response> {
+  const type = (req.headers.get("content-type") || "").split(";")[0];
+  const ext = PHOTO_TYPES[type];
+  if (!ext) return json({ error: "Photos must be JPEG, PNG or WebP." }, 400);
+  const buf = await req.arrayBuffer();
+  if (!buf.byteLength || buf.byteLength > PHOTO_MAX) return json({ error: "That photo is too large." }, 400);
+  const key = `${crypto.randomUUID()}.${ext}`;
+  const { modified } = await store.set(key, buf, { metadata: { contentType: type }, onlyIfNew: true });
+  if (!modified) return json({ error: "That photo couldn't be saved. Please try again." }, 409);
+  return key;
+}
+
+// Changes the gallery list in one transaction. The row is locked, so two changes made
+// at the same moment (e.g. two admin tabs) are applied one after the other and never
+// lose a photo or go over the limit. `change` returns the new list, or null for no change.
+async function changePastPhotos(change: (photos: PastPhoto[]) => PastPhoto[] | null) {
+  return db.transaction(async (tx) => {
+    await tx.insert(siteSettings).values({ key: PAST_PROJECTS_KEY, value: { photos: [] } }).onConflictDoNothing();
+    const [row] = await tx.select().from(siteSettings).where(eq(siteSettings.key, PAST_PROJECTS_KEY)).for("update");
+    const before = cleanPastPhotos(row?.value);
+    const after = change(before);
+    if (after) {
+      await tx.update(siteSettings).set({ value: { photos: after }, updatedAt: new Date() }).where(eq(siteSettings.key, PAST_PROJECTS_KEY));
+    }
+    return { before, after };
+  });
+}
+
+async function refreshPastProjects() {
+  try { await purgeCache({ tags: [PAST_PROJECTS_CACHE_TAG] }); } catch (err) { console.error("cache purge failed", err); }
 }
 
 // Removes an old video's files, only ever on the live site (see file-storage.ts)

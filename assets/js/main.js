@@ -521,6 +521,47 @@
     box.querySelector(".viewer-close").focus();
   }
 
+  /* ---------- Past Projects gallery ---------- */
+
+  // Photos are managed in the admin (Past Projects tab) and loaded from
+  // /api/past-projects.json. Only uploaded photos are shown: no empty spaces.
+  // Clicking a photo opens it in the same full-screen viewer as product photos.
+  function initPastProjects() {
+    var grid = document.querySelector("[data-past-projects]");
+    if (!grid) return;
+    var empty = document.querySelector("[data-past-projects-empty]");
+
+    function done(message) {
+      grid.removeAttribute("aria-busy");
+      if (message && empty) { empty.textContent = message; empty.hidden = false; }
+    }
+
+    fetch("/api/past-projects.json", { headers: { Accept: "application/json" } })
+      .then(function (res) { if (!res.ok) throw new Error("HTTP " + res.status); return res.json(); })
+      .then(function (data) {
+        var images = (data && Array.isArray(data.photos) ? data.photos : [])
+          .map(function (p) { return p && typeof p.src === "string" ? p.src : ""; })
+          .filter(function (src) { return /^\/uploads\/[a-z0-9-]+\.(jpg|png|webp)$/.test(src); })
+          .slice(0, 60);
+        if (!images.length) { done(empty ? empty.textContent : ""); return; }
+        var alt = function (i) { return "Past project by Rogers Made, photo " + (i + 1) + " of " + images.length; };
+        grid.innerHTML = images.map(function (src, i) {
+          return '<li class="pp-item"><button type="button" class="pp-open" data-index="' + i + '" aria-label="View larger: ' + esc(alt(i)) + '">' +
+            picture(src, alt(i), [400, 600, 800], "(max-width: 700px) 46vw, (max-width: 1400px) 27vw, 380px", i < 6) +
+            "</button></li>";
+        }).join("");
+        grid.addEventListener("click", function (e) {
+          var btn = e.target.closest ? e.target.closest(".pp-open") : null;
+          if (btn) openViewer(images, Number(btn.getAttribute("data-index")), alt);
+        });
+        done();
+      })
+      .catch(function (err) {
+        console.error("Past projects could not be loaded", err);
+        done("The gallery couldn't be loaded just now. Please refresh the page to try again.");
+      });
+  }
+
   /* ---------- Basket (saved in this browser) ---------- */
 
   var BASKET_KEY = "rogers-made-basket";
@@ -1218,6 +1259,7 @@
     initCheckout();
     updateBasketCount();
     initEnquiryForm();
+    initPastProjects();
     observeReveals();
   }
 

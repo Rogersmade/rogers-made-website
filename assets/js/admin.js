@@ -31,7 +31,7 @@
 
   function show(view) {
     $$("[data-view]").forEach(function (el) { el.hidden = el.getAttribute("data-view") !== view; });
-    var signedIn = ["products", "editor", "video", "orders"].indexOf(view) !== -1;
+    var signedIn = ["products", "editor", "video", "orders", "past-projects"].indexOf(view) !== -1;
     $$("[data-when=in]").forEach(function (el) { el.hidden = !signedIn; });
     $$(".a-tab").forEach(function (t) {
       var tab = t.getAttribute("data-tab");
@@ -975,6 +975,128 @@
     });
   }
 
+  /* ---------- Past Projects gallery ---------- */
+
+  // Up to 60 photos on the public Past Projects page. Photos are resized in the
+  // browser (same as product photos), then saved on the server, which checks the
+  // login and the 60-photo limit on every change.
+  var PP_MAX = 60;
+  var ppBusy = false;
+
+  function loadPastProjects() {
+    return api("past-projects").then(applyPastProjects);
+  }
+
+  function applyPastProjects(r) {
+    state.pastPhotos = (r && r.photos) || [];
+    if (r && r.max) PP_MAX = r.max;
+    renderPastProjects();
+  }
+
+  function ppStatus(msg) {
+    var el = $("[data-pp-status]");
+    el.textContent = msg || "";
+    el.hidden = !msg;
+  }
+
+  function setPPBusy(on) {
+    ppBusy = on;
+    $$("[data-pp-file], [data-pp-replace], [data-pp-delete]").forEach(function (el) { el.disabled = on; });
+    $$("[data-pp-add], .a-pp-replace").forEach(function (el) { el.classList.toggle("is-disabled", on); });
+  }
+
+  function renderPastProjects() {
+    var photos = state.pastPhotos || [];
+    var n = photos.length;
+    var full = n >= PP_MAX;
+    $("[data-pp-count]").textContent = n + " of " + PP_MAX + " spaces used" + (full ? " (gallery full)" : "");
+    $("[data-pp-meter]").style.width = Math.min(100, Math.round((n / PP_MAX) * 100)) + "%";
+    $("[data-pp-add]").hidden = full;
+    if (full && !ppBusy) ppStatus("All " + PP_MAX + " spaces are in use. Delete or replace a photo to add another.");
+    else if (!ppBusy) ppStatus("");
+    $("[data-pp-list]").innerHTML = n ? photos.map(function (p, i) {
+      return '<li class="a-photo">' +
+        '<span class="a-photo-main">Photo ' + (i + 1) + '</span>' +
+        '<img src="' + esc(thumb(p.src, 320)) + '" alt="Past project photo ' + (i + 1) + '" loading="lazy">' +
+        '<div class="a-photo-tools">' +
+          '<label class="a-pp-replace">Replace<input type="file" accept="image/jpeg,image/png,image/webp,image/*" hidden data-pp-replace="' + esc(p.id) + '"></label>' +
+          '<button type="button" data-pp-delete="' + esc(p.id) + '">Delete</button>' +
+        '</div></li>';
+    }).join("") : '<li class="a-empty a-pp-empty">No photos yet. Upload your first past project photos above.</li>';
+    setPPBusy(ppBusy);
+  }
+
+  function unreadable(file) { return "“" + file.name + "” couldn't be read. Please use a JPEG or PNG photo."; }
+  function stopsUploads(err) { return err.status === 401 || err.status === 403 || err.status === 409; }
+
+  function uploadPastPhotos(files) {
+    var room = Math.max(0, PP_MAX - (state.pastPhotos || []).length);
+    var list = Array.prototype.slice.call(files, 0, room);
+    if (files.length > room) toast("Only " + room + " space" + (room === 1 ? " is" : "s are") + " left, so " + (files.length - room) + " photo" + (files.length - room === 1 ? " was" : "s were") + " skipped.", true);
+    if (!list.length) return Promise.resolve();
+    // Each new photo goes first in the gallery, so the last one chosen is uploaded first:
+    // the photos then appear in the order they were chosen.
+    list.reverse();
+    var added = 0;
+    setPPBusy(true);
+    return list.reduce(function (chain, file, i) {
+      return chain.then(function () {
+        ppStatus("Uploading photo " + (i + 1) + " of " + list.length + "…");
+        return resizePhoto(file).catch(function () { throw new Error(unreadable(file)); }).then(function (blob) {
+          return api("past-projects", { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob });
+        }).then(function (r) { applyPastProjects(r); added++; }, function (err) {
+          toast(err.message, true);
+          if (stopsUploads(err)) throw err;
+        });
+      });
+    }, Promise.resolve()).catch(function () { /* already shown */ }).then(function () {
+      setPPBusy(false);
+      renderPastProjects();
+      if (added) toast(added === 1 ? "Photo uploaded. It's now on the Past Projects page." : added + " photos uploaded. They're now on the Past Projects page.");
+    });
+  }
+
+  function replacePastPhoto(id, file) {
+    setPPBusy(true);
+    ppStatus("Replacing photo…");
+    return resizePhoto(file).catch(function () { throw new Error(unreadable(file)); }).then(function (blob) {
+      return api("past-projects/" + encodeURIComponent(id), { method: "PUT", headers: { "Content-Type": "image/jpeg" }, body: blob });
+    }).then(function (r) { applyPastProjects(r); toast("Photo replaced."); }, function (err) { toast(err.message, true); })
+      .then(function () { setPPBusy(false); renderPastProjects(); });
+  }
+
+  function deletePastPhoto(id) {
+    var i = (state.pastPhotos || []).map(function (p) { return p.id; }).indexOf(id);
+    if (!window.confirm("Delete photo " + (i + 1) + " from the Past Projects gallery? This can't be undone.")) return;
+    setPPBusy(true);
+    ppStatus("Deleting photo…");
+    api("past-projects/" + encodeURIComponent(id), { method: "DELETE" })
+      .then(function (r) { applyPastProjects(r); toast("Photo deleted."); }, function (err) { toast(err.message, true); })
+      .then(function () { setPPBusy(false); renderPastProjects(); });
+  }
+
+  function initPastProjects() {
+    $("[data-pp-file]").addEventListener("change", function (e) {
+      var input = e.target;
+      var files = Array.prototype.slice.call(input.files || []);
+      input.value = "";
+      if (files.length && !ppBusy) uploadPastPhotos(files);
+    });
+    var ul = $("[data-pp-list]");
+    ul.addEventListener("change", function (e) {
+      var input = e.target.closest("[data-pp-replace]");
+      if (!input) return;
+      var file = input.files && input.files[0];
+      var id = input.getAttribute("data-pp-replace");
+      input.value = "";
+      if (file && !ppBusy) replacePastPhoto(id, file);
+    });
+    ul.addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-pp-delete]");
+      if (btn && !ppBusy) deletePastPhoto(btn.getAttribute("data-pp-delete"));
+    });
+  }
+
   /* ---------- Tabs & start ---------- */
 
   function initTabs() {
@@ -985,6 +1107,11 @@
           show("video");
           if (!state.video) loadVideo().catch(function (err) { toast(err.message, true); });
           else renderVideo();
+        } else if (tab === "past-projects") {
+          resetPreview();
+          show("past-projects");
+          if (state.pastPhotos) renderPastProjects();
+          loadPastProjects().catch(function (err) { toast(err.message, true); });
         } else if (tab === "orders") {
           resetPreview();
           show("orders");
@@ -1003,6 +1130,7 @@
   initProducts();
   initVideo();
   initOrders();
+  initPastProjects();
   initTabs();
 
   if (!handleEmailLink()) {
