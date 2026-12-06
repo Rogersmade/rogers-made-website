@@ -3,10 +3,10 @@
 // simultaneous events can only ever apply once: the database row lock makes the
 // second caller wait, then it finds the order already changed and does nothing.
 import { purgeCache } from "@netlify/cache";
-import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { orders, products } from "../../db/schema.js";
-import { sendPaidOrderEmails } from "./emails.js";
+import { queueRefundEmails, sendPaidOrderEmails, sendRefundEmails } from "./emails.js";
 import { isLiveSite } from "./deploy.js";
 
 // A pending order normally ends within ~30 minutes (the Stripe session expiry).
@@ -97,6 +97,51 @@ export async function markPaid(session: any) {
   // Stripe's confirmed amount is passed on so the owner copy can flag any mismatch.
   await sendPaidOrderEmails(paid.id, { pence: typeof session.amount_total === "number" ? session.amount_total : null, currency: session.currency });
   return true;
+}
+
+// Refund made in the Stripe dashboard (charge.refunded event). Records the refunded
+// total; a full refund changes the payment status to "refunded". Stock is not changed.
+//
+// Stripe sends charge.refunded for every refund, full or partial, with the charge's
+// running refunded total, and may send the same event more than once or out of order.
+// The order row is locked, and a refund only counts as new if this event's total is
+// higher than the total already recorded. Only then are the customer's refund email and
+// the owner notification queued, in the same transaction, so each refund is emailed
+// once: a repeated or older event changes nothing and sends nothing.
+// Returns the amount this event newly recorded, in pence (0 if nothing new).
+export async function recordRefund(charge: any) {
+  const pi = typeof charge?.payment_intent === "string" ? charge.payment_intent : charge?.payment_intent?.id;
+  const ref = typeof charge?.metadata?.order_ref === "string" ? charge.metadata.order_ref : "";
+  if (!pi && !ref) return 0;
+  const reported = Math.max(0, Math.floor(Number(charge.amount_refunded) || 0));
+  const full = charge.refunded === true;
+  const match = pi && ref ? or(eq(orders.paymentIntentId, pi), eq(orders.id, ref)) : pi ? eq(orders.paymentIntentId, pi) : eq(orders.id, ref);
+
+  const result = await db.transaction(async (tx) => {
+    const [order] = await tx.select({ id: orders.id, refundedPence: orders.refundedPence }).from(orders)
+      .where(and(match, inArray(orders.status, ["paid", "refunded"]))).limit(1).for("update");
+    if (!order) return null;
+    const amount = reported - order.refundedPence;
+    if (amount <= 0) {
+      // Repeated or out-of-date event: the refund is already recorded. A full refund still
+      // makes sure the status says so; nothing else changes and nothing is emailed.
+      if (full) await tx.update(orders).set({ status: "refunded" }).where(eq(orders.id, order.id));
+      return { id: order.id, amount: 0, total: order.refundedPence, emails: [] as string[] };
+    }
+    const now = new Date();
+    await tx.update(orders)
+      .set({ refundedPence: reported, refundedAt: now, ...(full ? { status: "refunded" } : {}) })
+      .where(eq(orders.id, order.id));
+    const emails = await queueRefundEmails(tx, order.id, { amountPence: amount, totalRefundedPence: reported, full, refundedAt: now.toISOString() });
+    return { id: order.id, amount, total: reported, emails };
+  });
+
+  if (!result) { console.warn(`Refund for payment ${pi || ref} has no matching paid order`); return 0; }
+  if (!result.amount) { console.log(`Order ${result.id}: refund already recorded (${result.total}p); nothing sent`); return 0; }
+  console.log(`Order ${result.id}: ${full ? "fully" : "partly"} refunded (${result.amount}p, ${result.total}p in total)`);
+  // Never throws, so an email problem can't affect the refund being recorded
+  if (result.emails.length) await sendRefundEmails(result.id, result.emails);
+  return result.amount;
 }
 
 // Checkout ended without payment: release the reservation. Stock is never touched.

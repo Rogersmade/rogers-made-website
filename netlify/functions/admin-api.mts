@@ -156,7 +156,7 @@ function toAdminOrder(o: OrderRow, emails: Record<string, unknown> = {}) {
     paymentIntentId: o.paymentIntentId,
     stockConflict: o.stockConflict,
     tracking: { carrier: o.trackingCarrier, number: o.trackingNumber, url: o.trackingUrl },
-    emails, // { confirmation, owner_copy, dispatch } → { status, to, test, sentAt, error }
+    emails, // { confirmation, owner_copy, dispatch, "refund:<total>", "refund_owner:<total>" } → { status, to, test, sentAt, error, kind, refund? }
   };
 }
 
@@ -183,7 +183,7 @@ function toHiddenOrder(o: OrderRow, emails: Record<string, any> = {}) {
     refundedAt: o.refundedAt,
     stockConflict: o.stockConflict,
     tracking: { carrier: o.trackingCarrier, number: o.trackingNumber, url: o.trackingUrl },
-    emails: Object.fromEntries(Object.entries(emails).map(([kind, e]) => [kind, { status: e?.status, test: e?.test, sentAt: e?.sentAt }])),
+    emails: Object.fromEntries(Object.entries(emails).map(([key, e]) => [key, { status: e?.status, test: e?.test, sentAt: e?.sentAt, kind: e?.kind, ...(e?.refund ? { refund: e.refund } : {}) }])),
     customerHidden: true,
   };
 }
