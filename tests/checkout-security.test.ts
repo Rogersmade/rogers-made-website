@@ -303,8 +303,8 @@ describe("open reservations per email address", () => {
 describe("scheduled stale-reservation check", () => {
   const backdate = (ref: string) => client.query("update orders set created_at = now() - interval '3 hours' where id = $1", [ref]);
 
-  test("runs every 15 minutes", () => {
-    assert.equal(staleConfig.schedule, "*/15 * * * *");
+  test("runs every hour, on the hour", () => {
+    assert.equal(staleConfig.schedule, "0 * * * *");
   });
 
   test("on the live site, a normal checkout no longer calls Stripe for stale reservations", async () => {
