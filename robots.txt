@@ -1,6 +1,8 @@
 User-agent: *
 Disallow: /admin/
 Disallow: /api/
+Allow: /api/shop-data.js
+Allow: /api/past-projects.json
 Disallow: /basket
 Disallow: /checkout
 Disallow: /thank-you

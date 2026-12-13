@@ -8,6 +8,11 @@
   command = "rm -rf dist && mkdir dist && cp -R *.html admin assets favicon.ico robots.txt dist/ && sed -i \"s/ADMIN_ASSET_VERSION/${COMMIT_REF:-${DEPLOY_ID:-dev}}/g\" dist/admin/index.html"
   publish = "dist"
 
+# The product page function (netlify/functions/product-page.mts) serves product.html
+# with each product's own search and sharing details, so it needs the file in its bundle.
+[functions."product-page"]
+  included_files = ["product.html"]
+
 [[headers]]
   for = "/assets/images/*"
   [headers.values]
