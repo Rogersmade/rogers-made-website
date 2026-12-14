@@ -2329,6 +2329,66 @@ body.viewer-open { overflow: hidden; }
 .stock-status.is-out { color: var(--muted); }
 .stock-status.is-out i { background: #8a5a48; box-shadow: 0 0 0 4px rgba(138, 90, 72, .16); }
 
+/* Stock status + Share product button (product page) */
+.detail-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+  margin-bottom: 26px;
+}
+.detail-meta-row .stock-status { margin-bottom: 0; }
+.share-product {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.share-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 44px;
+}
+.share-button svg { flex-shrink: 0; margin-top: -2px; }
+.share-button:focus-visible { outline: 2px solid var(--gold-light); outline-offset: 2px; }
+.share-status:empty { display: none; }
+.share-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-soft);
+  font-size: 14px;
+}
+.share-status .tick {
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--oak);
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  color: var(--gold);
+  font-size: 11px;
+}
+.share-manual { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+.share-manual input {
+  width: min(320px, 80vw);
+  padding: 9px 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+@media (max-width: 520px) {
+  .detail-meta-row { flex-direction: column; align-items: stretch; }
+  .share-product { flex-direction: column; align-items: stretch; }
+  .share-button { width: 100%; }
+  .share-status { justify-content: center; }
+}
+
 .buy-form {
   display: grid;
   gap: 20px;

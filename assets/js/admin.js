@@ -259,10 +259,175 @@
 
   function loadProducts() {
     return api("products").then(function (data) {
+      // The server's order is the saved order. An arrangement that hasn't been saved
+      // yet (e.g. after editing a product) is kept, with any new products at the end.
+      var pending = orderChanged() ? productIds() : null;
       state.categories = data.categories || [];
       state.products = data.products || [];
+      state.savedOrder = state.products.map(function (p) { return p.id; });
+      if (pending) {
+        var at = {};
+        pending.forEach(function (id, i) { at[id] = i; });
+        state.products = state.products.map(function (p, i) { return { p: p, i: i }; }).sort(function (a, b) {
+          var x = a.p.id in at ? at[a.p.id] : pending.length + a.i;
+          var y = b.p.id in at ? at[b.p.id] : pending.length + b.i;
+          return x - y;
+        }).map(function (o) { return o.p; });
+      }
       renderProducts();
     });
+  }
+
+  /* Manual shop order (drag and drop) */
+
+  function productIds() { return state.products.map(function (p) { return p.id; }); }
+  function orderChanged() { return !!state.savedOrder && productIds().join("\n") !== state.savedOrder.join("\n"); }
+
+  function syncOrderBar() {
+    var changed = orderChanged();
+    $("[data-order-bar]").hidden = !changed;
+    $("[data-order-hint]").hidden = state.products.length < 2;
+  }
+
+  function announce(msg) {
+    var live = $("[data-order-live]");
+    live.textContent = "";
+    setTimeout(function () { live.textContent = msg; }, 30);
+  }
+
+  // Moves product `from` to index `to`, redraws the list and keeps focus on its handle
+  function moveProduct(from, to, focus) {
+    var n = state.products.length;
+    to = Math.max(0, Math.min(n - 1, to));
+    if (from === to) return;
+    var p = state.products.splice(from, 1)[0];
+    state.products.splice(to, 0, p);
+    renderProducts();
+    if (focus) {
+      var handle = $('[data-drag="' + p.id + '"]');
+      if (handle) handle.focus();
+      announce(p.name + " moved to position " + (to + 1) + " of " + n + ".");
+    }
+  }
+
+  function initDrag(list) {
+    var drag = null;
+
+    function onMove(e) {
+      if (!drag || e.pointerId !== drag.pointer) return;
+      drag.clientY = e.clientY;
+      update();
+    }
+
+    function update() {
+      var li = drag.li;
+      var dy = drag.clientY + window.scrollY - drag.startY;
+      // Swap with a neighbour once the dragged row's middle passes the neighbour's middle
+      var moved = true;
+      while (moved) {
+        moved = false;
+        var prev = li.previousElementSibling, next = li.nextElementSibling;
+        var mid = li.offsetTop + li.offsetHeight / 2 + dy;
+        if (prev && mid < prev.offsetTop + prev.offsetHeight / 2) {
+          list.insertBefore(li, prev);
+          drag.startY -= prev.offsetHeight; dy += prev.offsetHeight; moved = true;
+        } else if (next && mid > next.offsetTop + next.offsetHeight / 2) {
+          list.insertBefore(next, li);
+          drag.startY += next.offsetHeight; dy -= next.offsetHeight; moved = true;
+        }
+      }
+      li.style.transform = "translateY(" + dy + "px)";
+      numberRows();
+    }
+
+    // Keeps scrolling while the dragged row is held near the top or bottom of the screen
+    function autoScroll() {
+      if (!drag) return;
+      var top = 110, edge = 70, speed = 0;
+      if (drag.clientY < top) speed = -Math.min(18, (top - drag.clientY) / 4 + 4);
+      else if (drag.clientY > window.innerHeight - edge) speed = Math.min(18, (drag.clientY - (window.innerHeight - edge)) / 4 + 4);
+      if (speed) {
+        var before = window.scrollY;
+        window.scrollBy(0, speed);
+        if (window.scrollY !== before) update();
+      }
+      drag.frame = requestAnimationFrame(autoScroll);
+    }
+
+    function numberRows() {
+      $$("[data-pos]", list).forEach(function (el, i) { el.textContent = i + 1; });
+    }
+
+    function end(e) {
+      if (!drag || (e && e.pointerId !== drag.pointer)) return;
+      cancelAnimationFrame(drag.frame);
+      var li = drag.li;
+      li.style.transform = "";
+      li.classList.remove("is-dragging");
+      list.classList.remove("is-sorting");
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", end);
+      document.removeEventListener("pointercancel", end);
+      var id = li.getAttribute("data-id");
+      var order = $$("[data-id]", list).map(function (el) { return el.getAttribute("data-id"); });
+      drag = null;
+      var byId = {};
+      state.products.forEach(function (p) { byId[p.id] = p; });
+      state.products = order.map(function (k) { return byId[k]; });
+      renderProducts();
+      var handle = $('[data-drag="' + id + '"]');
+      if (handle) handle.focus({ preventScroll: true });
+    }
+
+    list.addEventListener("pointerdown", function (e) {
+      var handle = e.target.closest("[data-drag]");
+      if (!handle || drag || (e.pointerType === "mouse" && e.button !== 0)) return;
+      e.preventDefault();
+      var li = handle.closest("[data-id]");
+      drag = { li: li, pointer: e.pointerId, startY: e.clientY + window.scrollY, clientY: e.clientY };
+      li.classList.add("is-dragging");
+      list.classList.add("is-sorting");
+      document.addEventListener("pointermove", onMove);
+      document.addEventListener("pointerup", end);
+      document.addEventListener("pointercancel", end);
+      drag.frame = requestAnimationFrame(autoScroll);
+    });
+
+    list.addEventListener("keydown", function (e) {
+      var handle = e.target.closest("[data-drag]");
+      if (!handle) return;
+      var from = Number(handle.getAttribute("data-index"));
+      var to = { ArrowUp: from - 1, ArrowDown: from + 1, Home: 0, End: state.products.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      moveProduct(from, to, true);
+    });
+  }
+
+  function saveOrder() {
+    var btn = $("[data-order-save]");
+    var ids = productIds();
+    busy(btn, true, "Saving…");
+    api("product-order", { method: "PUT", json: { ids: ids } })
+      .then(function () {
+        state.savedOrder = ids;
+        syncOrderBar();
+        toast("Order saved. The shop now shows products in this order.");
+      })
+      .catch(function (err) {
+        toast(err.message, true);
+        // Someone added or removed a product meanwhile: show the current list (keeping this arrangement)
+        if (err.status === 409) loadProducts().catch(function () {});
+      })
+      .then(function () { busy(btn, false); });
+  }
+
+  function undoOrder() {
+    var byId = {};
+    state.products.forEach(function (p) { byId[p.id] = p; });
+    state.products = state.savedOrder.map(function (id) { return byId[id]; }).filter(Boolean);
+    renderProducts();
+    announce("Order changes undone.");
   }
 
   function categoryName(id) {
@@ -276,11 +441,20 @@
     var list = $("[data-product-list]");
     var n = state.products.length;
     $("[data-product-count]").textContent = n + (n === 1 ? " product" : " products") + " in the shop";
-    if (!n) { list.innerHTML = '<li class="a-empty">No products yet. Press “Add product” to create one.</li>'; return; }
-    list.innerHTML = state.products.map(function (p) {
+    if (!n) { syncOrderBar(); list.innerHTML = '<li class="a-empty">No products yet. Press “Add product” to create one.</li>'; return; }
+    syncOrderBar();
+    var sortable = n > 1;
+    list.classList.toggle("is-sortable", sortable);
+    list.innerHTML = state.products.map(function (p, i) {
       var first = imgSrc((p.images || [])[0]);
       var out = !p.stock;
-      return '<li class="a-item">' +
+      return '<li class="a-item" data-id="' + esc(p.id) + '">' +
+        '<span class="a-order-cell">' +
+          (sortable ? '<button type="button" class="a-drag" data-drag="' + esc(p.id) + '" data-index="' + i + '" aria-label="Move ' + esc(p.name) + ', position ' + (i + 1) + ' of ' + n + '. Use the up and down arrow keys to move it." title="Drag to change the order">' +
+            '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><g fill="currentColor"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></g></svg>' +
+          "</button>" : "") +
+          '<span class="a-pos" data-pos aria-hidden="true">' + (i + 1) + "</span>" +
+        "</span>" +
         (first ? '<img class="a-thumb" src="' + esc(thumb(first, 140)) + '" alt="" loading="lazy">' : '<span class="a-thumb"></span>') +
         '<div><div class="a-item-name">' + esc(p.name) + '</div>' +
         '<div class="a-item-meta">' + esc(categoryName(p.category)) + ' · ' + money(p.price) + ' · delivery ' + (p.delivery ? money(p.delivery) : "free") + '</div></div>' +
@@ -425,6 +599,14 @@
     var form = $("[data-form=product]");
 
     $("[data-new-product]").addEventListener("click", function () { openEditor(null); });
+    initDrag($("[data-product-list]"));
+    $("[data-order-save]").addEventListener("click", saveOrder);
+    $("[data-order-undo]").addEventListener("click", undoOrder);
+    window.addEventListener("beforeunload", function (e) {
+      if (!orderChanged()) return;
+      e.preventDefault();
+      e.returnValue = "";
+    });
     $("[data-product-list]").addEventListener("click", function (e) {
       var b = e.target.closest("[data-edit]");
       if (!b) return;

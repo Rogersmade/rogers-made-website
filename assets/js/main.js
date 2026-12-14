@@ -759,7 +759,7 @@
             '<div class="detail-price detail-delivery"><small>Delivery</small>' + deliveryText(p) +
               '<span>' + esc(p.deliveryNote || "UK delivery") + "</span></div>" +
           "</div>" +
-          stockHtml(p) +
+          '<div class="detail-meta-row">' + stockHtml(p) + shareHtml() + "</div>" +
           buyForm +
           '<div class="detail-description">' + paragraphs.map(function (t) { return "<p>" + esc(t) + "</p>"; }).join("") + "</div>" +
           (features ? '<h2 class="detail-subhead">' + esc(p.featuresTitle || "Features") + '</h2><ul class="detail-features">' + features + "</ul>" : "") +
@@ -769,6 +769,7 @@
       "</div>";
 
     initGallery(root, images, photoAlt);
+    initShare(root.querySelector("[data-share]"), p);
     if (canBuy) initBuyForm(root.querySelector("[data-buy-form]"), p);
 
     var related = document.querySelector("[data-related]");
@@ -785,6 +786,101 @@
         related.hidden = true;
       }
     }
+  }
+
+  /* ---------- Share product (product page only) ---------- */
+
+  var SHARE_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V3.5"/><path d="M7.5 8 12 3.5 16.5 8"/><path d="M8 11H6a1 1 0 0 0-1 1v7.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V12a1 1 0 0 0-1-1h-2"/></svg>';
+
+  function shareHtml() {
+    return '<div class="share-product" data-share>' +
+      '<button type="button" class="button button-outline button-small share-button" data-share-button>' +
+        SHARE_ICON + "<span>Share product</span>" +
+      "</button>" +
+      '<span class="share-status" role="status" aria-live="polite" data-share-status></span>' +
+    "</div>";
+  }
+
+  // Phones (and browsers that support it) open the device's own share menu, so customers can
+  // pick WhatsApp, Messages, Facebook or any other app. The link shows the product photo,
+  // name and description as a preview, from the sharing tags already on each product page.
+  // Anywhere else the button copies the product's link instead.
+  function initShare(wrap, p) {
+    if (!wrap) return;
+    var button = wrap.querySelector("[data-share-button]");
+    var status = wrap.querySelector("[data-share-status]");
+    // The product's own address (without any tracking codes added to this visit)
+    var url = location.origin + productUrl(p);
+    var data = { title: p.name + " | Rogers Made", text: p.name + " — handmade by Rogers Made", url: url };
+    var canShare = typeof navigator.share === "function" &&
+      (typeof navigator.canShare !== "function" || navigator.canShare(data));
+    var busy = false;
+    var timer;
+
+    function say(html) {
+      clearTimeout(timer);
+      status.innerHTML = html;
+      if (html) timer = setTimeout(function () { status.innerHTML = ""; }, 4000);
+    }
+
+    function copied() {
+      say('<span class="tick" aria-hidden="true">✓</span>Link copied');
+    }
+
+    function copyOldWay() {
+      var box = document.createElement("textarea");
+      box.value = url;
+      box.setAttribute("readonly", "");
+      box.style.position = "fixed";
+      box.style.top = "0";
+      box.style.opacity = "0";
+      document.body.appendChild(box);
+      box.select();
+      box.setSelectionRange(0, url.length);
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      document.body.removeChild(box);
+      return ok;
+    }
+
+    function cannotCopy() {
+      // Last resort: show the link ready selected, so it can be copied by hand
+      clearTimeout(timer);
+      status.innerHTML = '<label class="share-manual">Copy this link: <input type="text" readonly value="' + esc(url) + '"></label>';
+      var input = status.querySelector("input");
+      input.focus();
+      input.select();
+    }
+
+    function copyLink() {
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(url).then(copied, function () {
+          if (copyOldWay()) copied(); else cannotCopy();
+        });
+      } else if (copyOldWay()) {
+        copied();
+      } else {
+        cannotCopy();
+      }
+    }
+
+    button.setAttribute("aria-label", canShare ? "Share " + p.name : "Share " + p.name + ": copy link");
+    if (!canShare) button.title = "Copy the link to this piece";
+
+    button.addEventListener("click", function () {
+      if (!canShare) { copyLink(); return; }
+      if (busy) return;
+      busy = true;
+      say("");
+      navigator.share(data).then(function () {
+        busy = false;
+      }, function (err) {
+        busy = false;
+        // Closing the share menu is not an error; anything else falls back to copying the link
+        if (err && err.name === "AbortError") return;
+        copyLink();
+      });
+    });
   }
 
   // Keeps a quantity box between 1 and its max, and the -/+ buttons in step
