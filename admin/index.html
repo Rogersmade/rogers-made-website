@@ -72,7 +72,16 @@
       </div>
       <button type="button" class="a-btn a-btn-primary" data-new-product>+ Add product</button>
     </div>
+    <p class="a-muted a-small a-order-hint" data-order-hint hidden>The shop shows products in this order. Drag the <span aria-hidden="true">⠿</span> handle to move a product, or select the handle and use the arrow keys. Then press “Save order”. New products are added at the bottom.</p>
+    <p class="a-sr" role="status" aria-live="assertive" data-order-live></p>
     <ul class="a-list" data-product-list></ul>
+    <div class="a-orderbar" data-order-bar hidden>
+      <span>The product order has changed but is not saved yet.</span>
+      <span class="a-orderbar-actions">
+        <button type="button" class="a-btn a-btn-ghost" data-order-undo>Undo changes</button>
+        <button type="button" class="a-btn a-btn-primary" data-order-save>Save order</button>
+      </span>
+    </div>
   </section>
 
   <!-- Product editor -->

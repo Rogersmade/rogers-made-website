@@ -241,6 +241,28 @@ export default async (req: Request, context: Context) => {
       return json({ product: toPublic(row) }, 201);
     }
 
+    // Manual shop order: the full list of product IDs, first to last, from the admin's
+    // drag-and-drop list. Only each product's existing sort_order number changes (10, 20,
+    // 30…), in one update; nothing else about any product is touched. New products are
+    // still added after the highest number (above), so they appear at the bottom.
+    // ("product-order", not "products/order", so it can never clash with a product's ID.)
+    if (path === "product-order" && method === "PUT") {
+      const body = await req.json().catch(() => null);
+      const ids: unknown = body?.ids;
+      if (!Array.isArray(ids) || !ids.length || ids.length > 1000 || !ids.every((v) => typeof v === "string") || new Set(ids).size !== ids.length) {
+        return json({ error: "The new order could not be read. Please refresh the page and try again." }, 400);
+      }
+      const current = (await db.select({ id: products.id }).from(products)).map((r) => r.id);
+      const wanted = new Set(ids as string[]);
+      if (current.length !== wanted.size || !current.every((id) => wanted.has(id))) {
+        return json({ error: "Products were added or removed since this page was opened. Please refresh the page and arrange them again." }, 409);
+      }
+      const positions = sql.join((ids as string[]).map((id, i) => sql`when ${id} then ${(i + 1) * 10}::integer`), sql` `);
+      await db.update(products).set({ sortOrder: sql`(case ${products.id} ${positions} end)` }).where(inArray(products.id, ids as string[]));
+      await refreshShop();
+      return json({ ok: true });
+    }
+
     const productMatch = /^products\/([a-z0-9-]+)$/.exec(path);
     if (productMatch && (method === "PUT" || method === "DELETE")) {
       const id = productMatch[1];
