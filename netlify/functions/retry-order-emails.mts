@@ -1,4 +1,4 @@
-// Every 15 minutes: retry order emails that failed or were interrupted (for example
+// Every 6 hours (00:00, 06:00, 12:00 and 18:00 UTC): retry order emails that failed or were interrupted (for example
 // if Resend was briefly unavailable). Each email still goes out at most once, and
 // each one is retried at most 5 times within 23 hours of the first attempt.
 import type { Config } from "@netlify/functions";
@@ -13,4 +13,4 @@ export default async () => {
   }
 };
 
-export const config: Config = { schedule: "0 * * * *" };
+export const config: Config = { schedule: "0 */6 * * *" };
