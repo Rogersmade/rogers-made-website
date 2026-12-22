@@ -2920,6 +2920,9 @@ body.viewer-open { overflow: hidden; }
 
 .legal { max-width: 760px; margin: 0 auto; padding: 10px 7% 90px; box-sizing: content-box; color: var(--text-soft); font-size: 16px; line-height: 1.75; }
 .legal h2 { margin: 42px 0 12px; font-size: 20px; font-weight: normal; letter-spacing: .04em; color: var(--text); }
+/* Links to a heading: the header shrinks after the page jumps and pulls the heading up
+   underneath it, so leave extra room (added to html's scroll-padding-top) */
+.legal h2 { scroll-margin-top: 80px; }
 .legal p { margin: 0 0 14px; }
 .legal ul { margin: 0 0 16px; padding-left: 20px; }
 .legal li { margin-bottom: 8px; }
@@ -2931,7 +2934,7 @@ body.viewer-open { overflow: hidden; }
 .legal-tbc { display: inline-block; padding: 0 8px; border: 1px dashed var(--gold); border-radius: 3px; color: var(--gold-light); font-size: 14px; }
 @media (max-width: 600px) {
   .legal { font-size: 15px; padding-bottom: 60px; }
-  .legal h2 { margin-top: 32px; font-size: 18px; }
+  .legal h2 { margin-top: 32px; font-size: 18px; scroll-margin-top: 64px; }
 }
 
 /* Legal links in every footer */
