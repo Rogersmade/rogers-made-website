@@ -1,7 +1,8 @@
 // Rogers Made order emails: who receives them and what they say.
 // Pure functions only (no database or network), so they can be tested directly.
+import { DISPATCH, LATEST, PRODUCTION, REJECT_REASONS, SENT_TOGETHER, WEEKLY_LATEST, WEEKLY_PRODUCTION, WORKING_DAYS, deliveryDue, plaquesBought, weeklyBought } from "./plaques.js";
 
-export type EmailKind = "confirmation" | "owner_copy" | "dispatch" | "refund" | "refund_owner";
+export type EmailKind = "confirmation" | "owner_copy" | "dispatch" | "refund" | "refund_owner" | "video_replacement";
 
 // Private emails for Rogers Made only (customer contact details, Stripe references).
 // On every site these may only ever go to OWNER_EMAIL.
@@ -15,7 +16,7 @@ export type EmailOrder = {
   phone: string;
   address: Record<string, string>;
   notes: string;
-  items: { name: string; qty: number; unitPence: number; note?: string }[];
+  items: { name: string; qty: number; unitPence: number; note?: string; video?: true; weekly?: true }[];
   subtotalPence: number;
   deliveryPence: number;
   totalPence: number;
@@ -104,6 +105,9 @@ const addressLines = (a: Record<string, string>) =>
   [a?.line1, a?.line2, a?.town, a?.county, a?.postcode, a?.country].filter((s) => s && String(s).trim()) as string[];
 const dateUK = (d: Date | null) =>
   (d || new Date()).toLocaleString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "Europe/London" });
+// A plain date such as "2027-01-05"
+const dayUK = (day: string) =>
+  new Date(`${day}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Europe/London" });
 // Only plain web links are used as tracking links
 export const safeUrl = (u: string) => (/^https?:\/\/[^\s"'<>]+$/i.test(u.trim()) ? u.trim() : "");
 
@@ -234,6 +238,111 @@ function ownerPaymentText(o: EmailOrder, stripe: StripeAmount) {
 const mismatchWarning = (o: EmailOrder, stripe: StripeAmount) =>
   `<strong>Payment amount mismatch:</strong> Stripe confirmed ${esc(stripeAmountLabel(stripe))}, but the order total is ${pounds(o.totalPence)}. Check this payment in Stripe before making or dispatching the order.`;
 
+/* ---------- Personalised video QR plaques: how to send the video ---------- */
+
+// The same WhatsApp number as the product pages (assets/js/main.js)
+export const WHATSAPP_NUMBER = "447448875673";
+export const videoWhatsAppUrl = (ref: string) =>
+  `https://wa.me/${WHATSAPP_NUMBER}?text=` + encodeURIComponent(
+    `Hi Rogers Made, here is the video for my Personalised Video QR Plaque.\nMy order reference is: ${ref}`);
+
+const VIDEO_RULES = [
+  "It can be up to 40 seconds long.",
+  "No children (anyone under 18) can appear in it, including in the background.",
+  "Everyone in it must have agreed to it being used.",
+];
+const ATTACH = "Your order reference is already in the message. Attach your video before you press send.";
+const UNLISTED = "I'll upload your video to YouTube as an unlisted video. Unlisted isn't private: it won't normally appear in searches, but anyone with the link or the plaque can watch it and share it.";
+const videoSteps = (o: EmailOrder) => [
+  plaquesBought(o) > 1 ? `Send me ${plaquesBought(o)} videos on WhatsApp within 14 days of your order, one for each plaque.` : "Send me your video on WhatsApp within 14 days of your order.",
+  "I'll check it within 2 working days and message you to say whether it's approved.",
+  `${PRODUCTION} ${DISPATCH}`,
+  LATEST + (o.items.some((i) => !i.video) ? ` ${SENT_TOGETHER} The same latest delivery date applies to all of it.` : ""),
+];
+
+const list = (tag: "ol" | "ul", items: string[]) =>
+  `<${tag} style="margin:0 0 14px;padding-left:20px;font:15px/1.6 ${FONT};color:${C.soft}">${items.map((s) => `<li style="margin-bottom:6px">${esc(s)}</li>`).join("")}</${tag}>`;
+const whatsAppButton = (o: EmailOrder) =>
+  `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 12px"><tr><td style="background:${C.gold};border-radius:3px"><a href="${esc(videoWhatsAppUrl(o.id))}" style="display:inline-block;padding:12px 22px;font:700 15px/1 ${FONT};color:#15130f;text-decoration:none">Send my video on WhatsApp</a></td></tr></table>` +
+  p(ATTACH);
+const videoLinks = p(`More about videos: <a href="${esc(EMAIL_SITE_URL)}/terms#video-plaques" style="color:${C.gold}">Terms of Sale</a> and <a href="${esc(EMAIL_SITE_URL)}/privacy#video-plaques" style="color:${C.gold}">Privacy Policy</a>.`);
+
+const videoHtml = (o: EmailOrder) =>
+  h2("Next step: send me your video") + list("ol", videoSteps(o)) + p("Your video:") + list("ul", VIDEO_RULES) + whatsAppButton(o) + p(UNLISTED) + videoLinks;
+const videoText = (o: EmailOrder) =>
+  `NEXT STEP: SEND ME YOUR VIDEO\n${videoSteps(o).map((s, i) => `${i + 1}. ${s}`).join("\n")}\n\nYour video:\n${VIDEO_RULES.map((r) => `- ${r}`).join("\n")}\n\nSend my video on WhatsApp: ${videoWhatsAppUrl(o.id)}\n${ATTACH}\n\n${UNLISTED}`;
+
+// The customer's video can't be used and a new one is needed
+export function videoReplacementNotice(o: EmailOrder, d: { reason: string; note: string }, opts: { test?: boolean } = {}): Email {
+  const reason = REJECT_REASONS[d.reason];
+  if (!reason) throw new Error("Unknown reason for refusing a video");
+  const clock = "The 7 working days for making your plaque haven't started. They'll start once I've received and approved a suitable replacement. " + DISPATCH + " " + LATEST + " This doesn't count as a change of video.";
+  const refund = "If you'd rather not send another video, reply to this email. If I haven't started making your plaque, you can have a full refund.";
+  const intro = "Thank you for sending your video. I'm sorry, but I can't use it for your plaque, so I need you to send a replacement.";
+  const note = d.note.trim();
+  const body = [
+    p(intro),
+    p(`Order reference: <strong style="color:${C.gold};font-family:'Courier New',monospace">${esc(o.id)}</strong>`),
+    h2("Why I can't use it"),
+    p(esc(reason)) + (note ? p(esc(note), "white-space:pre-wrap") : ""),
+    h2("What to send"),
+    list("ul", VIDEO_RULES), whatsAppButton(o),
+    h2("Production and delivery"),
+    p(clock), p(refund), videoLinks,
+    p(`Thank you,<br><span style="color:${C.text}">Rogers Made</span>`),
+  ].join("\n");
+  const text = (opts.test ? testText(o.email, o.customerName) : "") + [
+    `Hello ${firstName(o.customerName)},`, intro, `Order reference: ${o.id}`,
+    `WHY I CAN'T USE IT\n${reason}${note ? `\n${note}` : ""}`,
+    `WHAT TO SEND\n${VIDEO_RULES.map((r) => `- ${r}`).join("\n")}\n\nSend my video on WhatsApp: ${videoWhatsAppUrl(o.id)}\n${ATTACH}`,
+    `PRODUCTION AND DELIVERY\n${clock}`, refund, "Thank you,\nRogers Made",
+  ].join("\n\n");
+  return {
+    subject: (opts.test ? "[TEST] " : "") + `Please send another video for your Rogers Made order ${o.id}`,
+    html: layout({ preheader: "I can't use the video you sent, so I need a replacement", title: `I need another video, ${firstName(o.customerName)}.`, body, banner: opts.test ? testBanner(o.email, o.customerName) : undefined }),
+    text,
+  };
+}
+
+// The customer asked for a different video before dispatch, and it hasn't arrived
+export function videoReminderNotice(o: EmailOrder, d: { sendBy?: string; canContinue?: boolean }, opts: { test?: boolean } = {}): Email {
+  if (!d.sendBy) throw new Error("Reminder has no date");
+  const by = dayUK(d.sendBy);
+  const intro = `You asked to change the video for your plaque, but I haven't received the new one yet. Please send it by ${by}.`;
+  const next = d.canContinue
+    ? "If I haven't received it by then, I can finish your order using the last video I approved, as long as I still have permission to use it. I'll tell you if I do, and your latest delivery date will be 30 days after that."
+    : "I haven't approved a video for this order yet. If I haven't received a suitable one within 30 days of your order, either of us can cancel and you'll get a full refund, including delivery.";
+  const reply = d.canContinue
+    ? "If you'd like to keep the video I've already approved, or you no longer want me to use it, just reply to this email."
+    : "If you've changed your mind about the new video, just reply to this email.";
+  const body = [
+    p(esc(intro)),
+    p(`Order reference: <strong style="color:${C.gold};font-family:'Courier New',monospace">${esc(o.id)}</strong>`),
+    h2("What to send"), list("ul", VIDEO_RULES), whatsAppButton(o),
+    h2("If it doesn't arrive"), p(esc(next)), p(esc(reply)), videoLinks,
+    p(`Thank you,<br><span style="color:${C.text}">Rogers Made</span>`),
+  ].join("\n");
+  const text = (opts.test ? testText(o.email, o.customerName) : "") + [
+    `Hello ${firstName(o.customerName)},`, intro, `Order reference: ${o.id}`,
+    `WHAT TO SEND\n${VIDEO_RULES.map((r) => `- ${r}`).join("\n")}\n\nSend my video on WhatsApp: ${videoWhatsAppUrl(o.id)}\n${ATTACH}`,
+    `IF IT DOESN'T ARRIVE\n${next}`, reply, "Thank you,\nRogers Made",
+  ].join("\n\n");
+  return {
+    subject: (opts.test ? "[TEST] " : "") + `Reminder: please send your new video for Rogers Made order ${o.id}`,
+    html: layout({ preheader: `Please send your new video by ${by}`, title: `I'm waiting for your new video, ${firstName(o.customerName)}.`, body, banner: opts.test ? testBanner(o.email, o.customerName) : undefined }),
+    text,
+  };
+}
+
+/* ---------- Weekly plaques: production and delivery ---------- */
+
+const weeklyTimes = (o: EmailOrder) => [
+  WEEKLY_PRODUCTION, WORKING_DAYS, plaquesBought(o) ? SENT_TOGETHER : "", DISPATCH,
+  plaquesBought(o)
+    ? "The latest delivery date for the whole order is 30 days after I approve your video, as explained above."
+    : `${WEEKLY_LATEST} That's ${dayUK(deliveryDue(o.paidAt || new Date()).latest)}.` + (o.items.some((i) => !i.weekly) ? " Everything in this order is sent together, so this applies to all of it." : ""),
+].filter(Boolean).join(" ");
+
 /* ---------- Paid order confirmation (customer) and owner copy ---------- */
 
 export function paidConfirmation(o: EmailOrder, opts: { forOwner?: boolean; test?: boolean; stripeAmount?: StripeAmount } = {}): Email {
@@ -248,6 +357,8 @@ export function paidConfirmation(o: EmailOrder, opts: { forOwner?: boolean; test
   const body = [
     owner
       ? p(`Payment has been confirmed by Stripe. This is your copy of the confirmation sent to <strong style="color:${C.text}">${esc(o.email)}</strong>.`)
+      : plaquesBought(o)
+        ? p("Payment has been received. I'll start making your video plaque once you've sent your video and I've approved it. I'll email you again as soon as your order is on its way.")
       : p("Payment has been received and your order is now in the workshop queue. Every piece is made or finished by hand, so I'll email you again as soon as your order is on its way."),
     (mismatch
       ? p(mismatchWarning(o, opts.stripeAmount), `padding:12px 14px;border:2px solid #d8735f;background:#3a1f19;color:${C.text}`)
@@ -256,6 +367,8 @@ export function paidConfirmation(o: EmailOrder, opts: { forOwner?: boolean; test
       ? p(`<strong>Stock conflict:</strong> there wasn't enough stock left for this order. Check you can make it, otherwise refund it in Stripe and contact the customer.`, `padding:10px 12px;border:1px solid #d8735f;color:${C.text}`)
       : ""),
     p(`Order reference: <strong style="color:${C.gold};font-family:'Courier New',monospace">${esc(o.id)}</strong><br>Paid on ${esc(dateUK(o.paidAt))}`),
+    !owner && plaquesBought(o) ? videoHtml(o) : "",
+    !owner && weeklyBought(o) ? h2("Your weekly plaque: production and delivery") + p(weeklyTimes(o)) : "",
     h2("Your order"),
     itemsTable(o),
     h2("Delivery address"),
@@ -273,6 +386,8 @@ export function paidConfirmation(o: EmailOrder, opts: { forOwner?: boolean; test
     mismatch ? `PAYMENT AMOUNT MISMATCH: Stripe confirmed ${stripeAmountLabel(opts.stripeAmount)}, but the order total is ${pounds(o.totalPence)}. Check this payment in Stripe before making or dispatching the order.` : "",
     owner && o.stockConflict ? "STOCK CONFLICT: there wasn't enough stock left for this order." : "",
     `Order reference: ${o.id}\nPaid on ${dateUK(o.paidAt)}`,
+    !owner && plaquesBought(o) ? videoText(o) : "",
+    !owner && weeklyBought(o) ? `YOUR WEEKLY PLAQUE: PRODUCTION AND DELIVERY\n${weeklyTimes(o)}` : "",
     itemsText(o),
     `Subtotal: ${pounds(o.subtotalPence)}\nDelivery: ${o.deliveryPence ? pounds(o.deliveryPence) : "Free"}\nTotal paid: ${pounds(o.totalPence)}`,
     `Delivery address:\n${[o.customerName, ...addr].join("\n")}`,

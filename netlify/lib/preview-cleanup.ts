@@ -126,14 +126,26 @@ export async function runPreviewCleanup(productionBranchId: string = PINNED_PROD
         from numbered where numbered.id = o.id
         returning o.id`)).length;
 
-      // Email records: only who it went to and the error text. Kind, status, the
+      // Email records: only who it went to, the error text and any note about a video. Kind, status, the
       // test/live marker that stops copied orders getting dispatch emails, and dates stay.
       const cleanedEmails = rowsOf(await tx.execute(sql`
         update order_emails set
           recipient = case when recipient = '' then '' else 'test.recipient@example.invalid' end,
-          error = case when error = '' then '' else 'Error details removed from this preview copy' end
-        where recipient <> '' or error <> ''
+          error = case when error = '' then '' else 'Error details removed from this preview copy' end,
+          details = case when coalesce(details->>'note', '') <> '' then jsonb_set(details, '{note}', '"Test note"') else details end
+        where recipient <> '' or error <> '' or coalesce(details->>'note', '') <> ''
         returning id`)).length;
+
+      // Personalised video QR codes: the address itself is replaced too (the real one would
+      // open the customer's video on the live site), and the video goes.
+      await tx.execute(sql`
+        with numbered as (select id, row_number() over (order by created_at, id) as n from qr_codes)
+        update qr_codes q set
+          id = 'testc0de' || lpad(numbered.n::text, 8, '0'),
+          youtube_id = '',
+          status = case when q.status = 'active' then 'deactivated' else q.status end,
+          tested_at = null
+        from numbered where numbered.id = q.id`);
 
       await tx.update(siteSettings).set({
         value: { status: "cleaned", cleanedAt: new Date().toISOString(), deployId: String((deploy as any).id), branchId: branch, orders: cleanedOrders, emails: cleanedEmails },

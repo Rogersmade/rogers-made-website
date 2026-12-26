@@ -27,11 +27,11 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
-import { type RefundEmailDetails, orderEmails, orders } from "../../db/schema.js";
+import { type RefundEmailDetails, type VideoEmailDetails, orderEmails, orders } from "../../db/schema.js";
 import { stripe } from "./orders.js";
 import {
   type DeployInfo, type Email, type EmailKind, type EmailOrder, type StripeAmount,
-  OWNER_EMAIL, TEST_RECIPIENT, assertOwnerCopyRecipient, assertSendAllowed, dispatchNotice, isLiveDeploy, isOwnerKind, paidConfirmation, recipientFor, refundNotice, sampleDispatchOrder, sampleOrder,
+  OWNER_EMAIL, TEST_RECIPIENT, assertOwnerCopyRecipient, assertSendAllowed, dispatchNotice, isLiveDeploy, isOwnerKind, paidConfirmation, recipientFor, refundNotice, sampleDispatchOrder, sampleOrder, videoReminderNotice, videoReplacementNotice,
 } from "./email-templates.js";
 
 export { OWNER_EMAIL, TEST_RECIPIENT };
@@ -213,7 +213,7 @@ export const REFUND_KINDS = ["refund", "refund_owner"] as const;
 const refundEmailId = (orderId: string, kind: (typeof REFUND_KINDS)[number], totalRefundedPence: number) =>
   `${orderId}:${kind}:${totalRefundedPence}`;
 const refundBuilder = (o: EmailOrder, kind: (typeof REFUND_KINDS)[number]) => (test: boolean, row: Claimed) => {
-  if (!row.details) throw new Error("Refund email has no refund details");
+  if (!row.details || !("amountPence" in row.details)) throw new Error("Refund email has no refund details");
   return refundNotice(o, row.details, { forOwner: kind === "refund_owner", test });
 };
 
@@ -251,6 +251,39 @@ export async function sendRefundEmails(orderId: string, ids: string[]) {
   }
 }
 
+/* ---------- "This video can't be used", and reminders (personalised video plaques) ---------- */
+
+const videoBuilder = (o: EmailOrder) => (test: boolean, row: Claimed) => {
+  if (!row.details || !("reason" in row.details)) throw new Error("Video email has no reason");
+  return row.details.reason === "reminder" ? videoReminderNotice(o, row.details, { test }) : videoReplacementNotice(o, row.details, { test });
+};
+
+// Queued in the same transaction that marks the video as needing a replacement, so each
+// time that happens the customer gets exactly one email. Returns the queued email's id, or
+// null off the live site for an order that wasn't paid on this copy (as for dispatch emails).
+export async function queueVideoEmail(tx: Pick<typeof db, "select" | "insert">, orderId: string, details: VideoEmailDetails) {
+  if (!isLive() && !(await paidOnThisCopy(orderId, tx))) {
+    console.log(`Order ${orderId}: video email skipped (order copied from the live site)`);
+    return null;
+  }
+  const id = `${orderId}:video_replacement:${Date.now()}`;
+  await tx.insert(orderEmails).values({ id, orderId, kind: "video_replacement", recipient: "", test: !isLive(), status: "queued", attempts: 0, details });
+  return id;
+}
+
+// Sent straight after it is queued; the existing retry job picks it up if that fails.
+// Not sent if a new video has arrived in the meantime. Never throws.
+export async function sendVideoEmail(orderId: string, id: string): Promise<SendResult> {
+  try {
+    const o = await loadOrder(orderId);
+    if (!o || o.status !== "paid" || o.fulfilment !== "video_replacement") return "skipped";
+    return await deliver(o, "video_replacement", videoBuilder(o), false, id);
+  } catch (err) {
+    console.error(`Order ${orderId}: video email failed`, err);
+    return "failed";
+  }
+}
+
 // Retries recent emails that failed or were interrupted. Used by the scheduled retry
 // function (which only runs on the live site). Only existing email rows are retried;
 // nothing new is ever created here.
@@ -259,7 +292,7 @@ export async function retryOrderEmails() {
   const due = await db.select({ id: orderEmails.id, orderId: orderEmails.orderId, kind: orderEmails.kind }).from(orderEmails)
     .where(and(
       inArray(orderEmails.status, ["failed", "sending", "queued"]),
-      inArray(orderEmails.kind, ["confirmation", "owner_copy", "dispatch", ...REFUND_KINDS]),
+      inArray(orderEmails.kind, ["confirmation", "owner_copy", "dispatch", "video_replacement", ...REFUND_KINDS]),
       lt(orderEmails.attempts, MAX_ATTEMPTS),
       gt(orderEmails.createdAt, new Date(now - RETRY_WINDOW_MS)),
       lt(orderEmails.updatedAt, new Date(now - 60 * 1000)),
@@ -276,7 +309,9 @@ export async function retryOrderEmails() {
         continue;
       }
       if (o.status !== "paid") continue;
-      if (kind === "dispatch") {
+      if (kind === "video_replacement") {
+        await sendVideoEmail(o.id, e.id);
+      } else if (kind === "dispatch") {
         if (!["dispatched", "completed"].includes(o.fulfilment)) continue;
         await deliver(o, kind, (test) => dispatchNotice(o, { test }), false);
       } else {
@@ -322,7 +357,7 @@ export async function emailStatus(orderIds: string[]) {
     const key = r.id.startsWith(`${r.orderId}:`) ? r.id.slice(r.orderId.length + 1) : r.kind;
     map.get(r.orderId)![key] = {
       status: r.status, to: r.recipient, test: r.test, sentAt: r.sentAt, error: r.error, kind: r.kind,
-      ...(r.details ? { refund: { amount: r.details.amountPence / 100, total: r.details.totalRefundedPence / 100, full: r.details.full } } : {}),
+      ...(r.details && "amountPence" in r.details ? { refund: { amount: r.details.amountPence / 100, total: r.details.totalRefundedPence / 100, full: r.details.full } } : {}),
     };
   }
   return map;

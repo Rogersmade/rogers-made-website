@@ -18,6 +18,7 @@
     <button type="button" class="a-tab" data-tab="orders">Orders <span class="a-tab-count" data-new-orders hidden></span></button>
     <button type="button" class="a-tab" data-tab="video">Homepage Video</button>
     <button type="button" class="a-tab" data-tab="past-projects">Past Projects</button>
+    <button type="button" class="a-tab" data-tab="qr">QR Codes</button>
   </nav>
   <div class="a-header-end" data-when="in" hidden>
     <a class="a-link" href="/" target="_blank" rel="noopener">View site</a>
@@ -98,6 +99,11 @@
         <legend>Basics</legend>
         <label>Product name<input name="name" maxlength="150" required></label>
         <label>Category<select name="category" required></select></label>
+        <label>QR plaque type<select name="qrType">
+          <option value="">None (ordinary product)</option>
+          <option value="weekly">Weekly motivational plaque</option>
+          <option value="personalised">Personalised video plaque</option>
+        </select><small>Adds the right instructions to the product page. The personalised type also adds the checkout permissions, email wording and QR code steps in the order. Check the delivery note below: customers see it before they pay.</small></label>
         <div class="a-row3">
           <label>Price (£)<input name="price" type="number" inputmode="decimal" min="0" step="0.01" required></label>
           <label>Delivery (£)<input name="delivery" type="number" inputmode="decimal" min="0" step="0.01" required><small>0 = free</small></label>
@@ -175,8 +181,9 @@
       <button type="button" class="a-chip" data-filter="refunded">Refunded</button>
     </div>
 
+    <p class="a-pay-mode is-unavailable" role="alert" data-qr-problem hidden></p>
     <ul class="a-orders" data-order-list></ul>
-    <p class="a-muted a-small a-orders-note">Orders appear here as soon as a customer starts checkout. Only orders Stripe has confirmed as <strong>Paid</strong> reduce stock and can be moved through New → Processing → Dispatched → Completed.</p>
+    <p class="a-muted a-small a-orders-note">Orders appear here as soon as a customer starts checkout. Only orders Stripe has confirmed as <strong>Paid</strong> reduce stock and can be moved through New → Processing → Dispatched → Completed. Personalised video plaque orders have their own steps.</p>
   </section>
 
   <!-- Homepage video -->
@@ -258,6 +265,39 @@
     </div>
 
     <ul class="a-photos a-pp-photos" data-pp-list></ul>
+  </section>
+
+  <!-- QR codes on plaques -->
+  <section data-view="qr" hidden>
+    <div class="a-bar">
+      <div>
+        <h1>QR Codes</h1>
+        <p class="a-muted">The videos behind the weekly motivational plaques. Personalised plaques are managed inside each order.</p>
+      </div>
+      <button type="button" class="a-btn a-btn-ghost" data-qr-republish>Publish again</button>
+    </div>
+    <p class="a-pay-mode is-test" role="status" data-qr-preview hidden></p>
+    <p class="a-pay-mode is-unavailable" role="alert" data-qr-problem hidden></p>
+    <!-- Private previews only -->
+    <div class="a-card" data-qr-testing hidden>
+      <h2>Test the personalised plaques</h2>
+      <p class="a-muted a-small">Personalised plaques don't have options in this tab. Their steps and QR codes appear inside each paid order. This makes a pretend paid order for two plaques, on this preview only.</p>
+      <div class="a-qr-tools">
+        <button type="button" class="a-btn a-btn-primary" data-qr-test-order>Create a test order</button>
+        <button type="button" class="a-btn a-btn-ghost" data-qr-add-samples>Add sample plaques to this preview's shop</button>
+        <a class="a-btn a-btn-ghost" data-qr-sample-link href="/product?id=sample-personalised-video-qr-plaque">View the sample plaque</a>
+      </div>
+    </div>
+
+    <form class="a-card" data-form="qr-weekly" novalidate>
+      <h2>Weekly motivational QR code</h2>
+      <p class="a-muted a-small">One code for every weekly plaque. The video changes at midnight, UK time, and the same five play every week. Paste a new link and save to change a video: the QR code stays the same.</p>
+      <div class="a-qr-now" data-qr-now></div>
+      <div data-qr-weekly-videos></div>
+      <p class="a-error" data-error role="alert" hidden></p>
+      <div class="a-actions"><span class="a-spacer"></span><button type="submit" class="a-btn a-btn-primary">Save weekday videos</button></div>
+      <div class="a-qr-box" data-qr-weekly-box></div>
+    </form>
   </section>
 
   <p class="a-loading" data-view="loading">Loading…</p>

@@ -2451,6 +2451,36 @@ body.viewer-open { overflow: hidden; }
   .whatsapp-design-title { font-size: 17px; }
   .whatsapp-design-button { width: 100%; }
 }
+/* QR code plaques: how it works and delivery times (product page), video confirmations (checkout) */
+.qr-info {
+  padding: 22px 22px 24px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  color: var(--text-soft);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.qr-info h2 { margin: 22px 0 10px; font-size: 18px; font-weight: normal; line-height: 1.35; color: var(--text); }
+.qr-info h2:first-child { margin-top: 0; }
+.qr-info p { margin: 0 0 12px; }
+.qr-info ol, .qr-info ul { margin: 0 0 12px; padding-left: 20px; }
+.qr-info li { margin-bottom: 6px; }
+.qr-info strong { color: var(--text); }
+.qr-info a:not(.whatsapp-design-button), .video-permissions-intro a { color: var(--gold-light); text-underline-offset: 3px; }
+.qr-confirm label { display: flex; align-items: flex-start; gap: 12px; color: var(--text-soft); font-size: 14px; line-height: 1.6; letter-spacing: normal; text-transform: none; cursor: pointer; }
+/* ".field input" removes the browser's own drawing, which on a tick box is the tick itself: put it back */
+.qr-confirm input[type="checkbox"] { -webkit-appearance: checkbox; appearance: auto; flex: none; width: 22px; height: 22px; margin: 1px 0 0; padding: 0; accent-color: var(--gold); cursor: pointer; }
+.qr-confirm.invalid input[type="checkbox"] { outline: 2px solid #b4604a; outline-offset: 2px; }
+.qr-confirm input[type="checkbox"]:focus-visible { outline: 2px solid var(--gold-light); outline-offset: 2px; }
+.qr-confirm-optional { padding-top: 18px; border-top: 1px solid var(--line); }
+.qr-confirm-optional p, .video-permissions-intro { margin: 0 0 14px; color: var(--text-soft); font-size: 14px; line-height: 1.6; }
+.qr-confirm-optional strong { color: var(--text); }
+.video-permissions-intro:last-child { margin: 18px 0 0; }
+@media (max-width: 520px) {
+  .qr-info { padding: 18px 16px 20px; }
+  .qr-info .whatsapp-design-button { width: 100%; }
+}
 .buy-row {
   display: flex;
   align-items: flex-end;

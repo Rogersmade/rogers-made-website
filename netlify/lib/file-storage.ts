@@ -13,7 +13,7 @@
 import { getDeployStore, getStore, type Store } from "@netlify/blobs";
 import { isLiveSite } from "./deploy.js";
 
-export type FileArea = "product-photos" | "homepage-video";
+export type FileArea = "product-photos" | "homepage-video" | "qr-codes";
 export type StorageMode = "live" | "isolated" | "read-only";
 
 export function storageMode(): StorageMode {
@@ -46,6 +46,10 @@ export function readableStores(name: FileArea): Store[] {
 
 // The live storage, for removing files that are no longer used. Null off the live site.
 export const deletableStore = (name: FileArea): Store | null => (storageMode() === "live" ? liveStore(name) : null);
+
+// The published QR code destinations. Unlike photos there is no fallback to the live
+// files: a preview only ever sees codes published on that preview, never a customer's.
+export const qrStore = (): Store => (storageMode() === "isolated" ? thisDeployStore("qr-codes") : liveStore("qr-codes"));
 
 export const READ_ONLY_MESSAGE =
   "This is an older version of the site. Photos and the homepage video can only be changed on the live site, rogersmade.co.uk.";

@@ -38,6 +38,11 @@ export const CATEGORIES = [
       "id": "moments-in-wood",
       "name": "Moments in Wood",
       "summary": "Your special moments, memories and ideas, designed with you and made by hand in wood."
+    },
+    {
+      "id": "qr-code-plaques",
+      "name": "QR Code Plaques",
+      "summary": "Oak plaques with a QR code that opens a video: weekly motivation, or a personal message of your own."
     }
   ];
 
@@ -76,6 +81,7 @@ export function toPublic(p: ProductRow) {
     images: p.images,
     details: p.details,
     badge: p.badge,
+    qrType: p.qrType || undefined,
   };
 }
 

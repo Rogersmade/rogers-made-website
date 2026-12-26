@@ -51,6 +51,8 @@ Go to **/admin/** and log in. From there you can:
 - **Homepage Video:** switch the video banner on or off, preview a replacement MP4 before publishing it, publish it, or go back to the original workshop video.
 - **Past Projects:** the photo gallery on `/past-projects` (up to 60 photos, no captions). Upload one or several photos at once (new ones appear first), replace or delete any photo, and see how many of the 60 spaces are used. Photos are resized in the browser before upload, like product photos, and the page serves right-sized versions through Netlify Image CDN. They are stored in the same Netlify Blobs storage as product photos (served from `/uploads/…`); the ordered list is the `past_projects` row in `site_settings`. Changes show on the page straight away (`/api/past-projects.json`, cache tag `past-projects`). Off the live site, uploads stay in that deploy's own storage and live photo files are never deleted.
 
+- **QR Codes:** the five weekday videos behind the weekly motivational plaques. Personalised plaques are managed inside each order (see "QR code plaques" below).
+
 How it works:
 
 - **Login** uses Netlify Identity. Only accounts with the `admin` role can use the dashboard; every change is checked on the server. No passwords or keys are in the website code.
@@ -60,6 +62,23 @@ How it works:
 - Code: `admin/index.html`, `assets/js/admin.js`, `assets/css/admin.css`, `netlify/functions/`.
 
 Category names and descriptions are in `netlify/lib/shared.ts` (`CATEGORIES`).
+
+### QR code plaques
+
+- **Addresses:** `/q/weekly` is on every weekly motivational plaque; `/q/<16 random characters>` is one personalised plaque. These are engraved, so they must keep working: never remove `netlify/functions/qr.mts` or change these addresses, including in a rollback.
+- **A scan** is a temporary redirect to YouTube, answered from Netlify's cache or by reading one small file from Netlify Blobs (`qr-codes`). It never opens the database, and there are no scheduled jobs. The weekly video is worked out from the UK weekday (Monday to Friday, with Friday's playing through the weekend: `weekdayNow` in `netlify/lib/qr.ts`).
+- **The master record** is the database: the `qr_codes` table and the `qr_weekly` row in `site_settings`. Saving in the admin copies active codes to Blobs and clears that code's cache (`netlify/lib/qr-admin.ts`). "Publish again" rebuilds every copy from the database.
+- **Only YouTube video IDs are stored**, and the redirect address is always built from the ID, so a code can't send anyone elsewhere. No video IDs or customer details are in this repository.
+- **QR plaque type** on each product (None, Weekly, Personalised; `products.qr_type`) decides the product page instructions, checkout permissions, emails and order steps. Nothing depends on the product's name.
+- **Personalised orders** (`netlify/lib/plaques.ts`): checkout refuses the order unless the four confirmations (three about the video, one about the delivery period) are sent with the current wording version, then saves the exact wording, choices and time in `orders.video_permissions` (never in Stripe). To change the wording, edit `PERMISSION_WORDING` and `checkout.html` together and give it a new version. The order's `fulfilment` holds the plaque's step, from `awaiting_video` to `dispatched`; the 7 working days start (`production_started_at`) only when the video is approved, and are for making the plaque: they end when it is marked as made. Delivery is always described separately (`PRODUCTION`, `DISPATCH` and the two delivery notes in `netlify/lib/plaques.ts`). After dispatch, each plaque has one free change of video (`qr_codes.replacement_used_at`); fixing a fault doesn't use it, and neither does a change before dispatch, which goes back through approval (the `change` step) and restarts the 7 working days.
+- **Latest delivery dates** are 30 calendar days from payment (weekly) or from video approval (personalised, and everything ordered with it). They are worked out when an order is shown (`deliveryDue` in `netlify/lib/plaques.ts`), so nothing is scheduled.
+- **Changing a personalised video:** `orders.plaque_log` keeps the original approval date, the number of changes the customer asked for before dispatch (one free per plaque), and a change being waited for (14 days, a reminder sent by pressing a button, then 7 days before "Continue with the last approved video" appears). After dispatch, `qr_codes.changes` records when and why each video was changed, and `replacement_used_at` the one free change. No charge is ever taken by the website.
+- **Weekly plaque orders** are marked at checkout (`weekly: true` on the order's item). Their 5 working days are worked out from `orders.paid_at` when the order is shown, so nothing is stored or scheduled. They use the ordinary order statuses plus Made.
+- **Personalised codes** are created inside a paid order, at most one per plaque bought, and go live straight away for testing. When every code has been marked as tested, the order moves to Ready for production. A code must be deactivated before it can be deleted.
+- **QR images** are drawn in the admin's browser (`assets/js/vendor/qrcode.js`, MIT licence).
+- **Testing on a preview:** the QR Codes tab has a box, shown only on private previews, that adds sample plaques and creates a pretend paid order for two personalised plaques. The server refuses both anywhere else and on the live database.
+- **Previews** use their own storage and never read the live site's codes. Copied codes, labels and videos are replaced by the clean-up below.
+- **Deleting a customer's video** also means deleting it on YouTube, in WhatsApp and any saved copies, by hand.
 
 ### Preview customer-data clean-up
 

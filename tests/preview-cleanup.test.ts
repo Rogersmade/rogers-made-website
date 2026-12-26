@@ -124,7 +124,7 @@ beforeEach(async () => {
   network = []; allowCheckoutSession = false;
   resetCleanupStateForTests();
   process.env.PREVIEW_CLEANUP_ENABLED = "true";
-  await client.exec("truncate order_emails, orders");
+  await client.exec("truncate order_emails, qr_codes, orders");
   await client.query("delete from site_settings where key = $1", [MARKER_KEY]);
   await seedCopiedOrders();
   await setDbBranch(PREVIEW_DB);

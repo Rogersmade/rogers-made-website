@@ -96,7 +96,7 @@ async function existingPaidOrder(paidAgoMs: number) {
 
 beforeEach(() => { sent = []; resendFails = false; stripeSessions.clear(); delete process.env.ROGERS_ORDER_EMAIL; delete process.env.ROGERS_STRIPE_SECRET_KEY; });
 afterEach(async () => {
-  await client.exec("truncate order_emails, orders");
+  await client.exec("truncate order_emails, qr_codes, orders");
   for (const p of initialStock) await client.query("update products set stock = $1 where id = $2", [p.stock, p.id]);
 });
 after(() => { globalThis.fetch = realFetch; });

@@ -102,7 +102,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   delete process.env.ROGERS_STRIPE_SECRET_KEY;
-  await client.exec("truncate order_emails, orders");
+  await client.exec("truncate order_emails, qr_codes, orders");
 });
 
 /* ---------- 1. Netlify rate limit ---------- */

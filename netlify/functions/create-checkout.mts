@@ -22,6 +22,7 @@ import { orders, products, type OrderItem } from "../../db/schema.js";
 import { json } from "../lib/shared.js";
 import { isLiveSite } from "../lib/deploy.js";
 import { ensurePreviewCleanup } from "../lib/preview-cleanup.js";
+import { readPermissions } from "../lib/plaques.js";
 import { SESSION_MINUTES, STALE_AFTER_MS, paymentMode, releaseOwnCheckout, resolveStaleReservations, stripeKey } from "../lib/orders.js";
 
 class Refusal extends Error { constructor(msg: string, public status: number) { super(msg); } }
@@ -173,8 +174,15 @@ export default async (req: Request) => {
           throw new Refusal(`Sorry, only ${p.stock} of "${p.name}" ${p.stock === 1 ? "is" : "are"} available. Please update your basket.`, 409);
         }
         const note = str(l?.note, 500);
-        items.push({ id: p.id, name: p.name, qty, unitPence: p.pricePence, ...(note ? { note } : {}) });
+        items.push({ id: p.id, name: p.name, qty, unitPence: p.pricePence, ...(note ? { note } : {}), ...(p.qrType === "personalised" ? { video: true as const } : p.qrType === "weekly" ? { weekly: true as const } : {}) });
         delivery = Math.max(delivery, p.deliveryPence); // one delivery charge per order (same rule as the basket)
+      }
+      // Personalised video plaques only: all four confirmations are required, whatever the
+      // page showed. They are saved with the order and never sent to Stripe.
+      const videoPlaque = items.some((i) => i.video);
+      const permissions = videoPlaque ? readPermissions(body.videoPermissions) : null;
+      if (videoPlaque && !permissions) {
+        throw new Refusal("Please tick all the required video and delivery confirmations before you pay. If you can't see them, refresh this page. Your basket is saved.", 400);
       }
       const subtotal = items.reduce((n, i) => n + i.unitPence * i.qty, 0);
 
@@ -190,6 +198,7 @@ export default async (req: Request) => {
         address: { line1: customer.line1, line2: customer.line2, town: customer.town, county: customer.county, postcode: customer.postcode, country: customer.country },
         notes: customer.notes,
         cancelToken,
+        ...(videoPlaque ? { videoPermissions: permissions, fulfilment: "awaiting_video" } : {}),
       });
     });
   } catch (err) {

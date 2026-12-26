@@ -31,7 +31,7 @@
 
   function show(view) {
     $$("[data-view]").forEach(function (el) { el.hidden = el.getAttribute("data-view") !== view; });
-    var signedIn = ["products", "editor", "video", "orders", "past-projects"].indexOf(view) !== -1;
+    var signedIn = ["products", "editor", "video", "orders", "past-projects", "qr"].indexOf(view) !== -1;
     $$("[data-when=in]").forEach(function (el) { el.hidden = !signedIn; });
     $$(".a-tab").forEach(function (t) {
       var tab = t.getAttribute("data-tab");
@@ -122,6 +122,7 @@
         if (!res.ok) {
           var err = new Error(body.error || "Something went wrong. Please try again.");
           err.status = res.status;
+          err.currentStock = body.currentStock;
           throw err;
         }
         return body;
@@ -478,6 +479,7 @@
     p = p || { price: "", delivery: 3.95, stock: 1, description: [], features: [], details: [], images: [] };
     form.name.value = p.name || "";
     form.category.value = p.category || "";
+    form.qrType.value = p.qrType || "";
     form.price.value = p.price === "" ? "" : Number(p.price);
     form.delivery.value = Number(p.delivery || 0);
     form.stock.value = p.stock == null ? 0 : p.stock;
@@ -577,6 +579,7 @@
     return {
       name: form.name.value.trim(),
       category: form.category.value,
+      qrType: form.qrType.value,
       price: form.price.value,
       delivery: form.delivery.value || 0,
       stock: Number(form.stock.value),
@@ -615,6 +618,12 @@
     });
     $$("[data-back]").forEach(function (b) { b.addEventListener("click", function () { show("products"); }); });
     form.hasPersonalisation.addEventListener("change", syncPersonalisation);
+    // Suggest the agreed delivery wording when a plaque type is chosen; it can be edited
+    form.qrType.addEventListener("change", function () {
+      var note = form.deliveryNote;
+      var ours = Object.keys(QR_DELIVERY).some(function (k) { return QR_DELIVERY[k] === note.value; });
+      if (!note.value.trim() || ours) note.value = QR_DELIVERY[form.qrType.value] || "";
+    });
 
     $("[data-add-photo] input").addEventListener("change", function (e) {
       var input = e.target;
@@ -646,12 +655,15 @@
       if (data.price === "" || Number(data.price) < 0) return setError(form, "Please enter a price.");
       if (!Number.isInteger(data.stock) || data.stock < 0) return setError(form, "Stock must be a whole number (0 or more).");
       if (!state.photos.length) return setError(form, "Please add at least one photo.");
+      if (data.qrType && !data.deliveryNote) return setError(form, "QR plaques need a delivery note, so customers see how long production and delivery take before they pay.");
 
       var btn = $("button[type=submit]", form);
       busy(btn, true, state.photos.some(function (p) { return p.blob; }) ? "Uploading photos…" : "Saving…");
       uploadPendingPhotos().then(function () {
         btn.textContent = "Saving…";
         data.images = readProductForm(form).images;
+        // The stock this editor started from, so saving never undoes a sale made since
+        if (state.editing) data.stockWas = state.editing.stock;
         return state.editing
           ? api("products/" + encodeURIComponent(state.editing.id), { method: "PUT", json: data })
           : api("products", { method: "POST", json: data });
@@ -661,6 +673,8 @@
         show("products");
         toast("Saved. The website is updated.");
       }).catch(function (err) {
+        // Stock changed meanwhile: the admin has now been told the new number, so the next Save starts from it
+        if (state.editing && Number.isInteger(err.currentStock)) state.editing.stock = err.currentStock;
         setError(form, err.message);
       }).then(function () { busy(btn, false); });
     });
@@ -866,7 +880,8 @@
 
   /* ---------- Orders ---------- */
   // Payment status is set only by the verified Stripe webhook. The admin can
-  // only move paid orders through New → Processing → Dispatched → Completed.
+  // only move paid orders through New → Processing → Dispatched → Completed
+  // (orders with a weekly plaque also have Made, which ends its production time).
 
   var FULFILMENT = [["new", "New"], ["processing", "Processing"], ["dispatched", "Dispatched"], ["completed", "Completed"]];
   var PAYMENT = {
@@ -883,7 +898,8 @@
     return new Date(d).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
   }
   function fulfilmentLabel(v) {
-    for (var i = 0; i < FULFILMENT.length; i++) if (FULFILMENT[i][0] === v) return FULFILMENT[i][1];
+    var all = FULFILMENT.concat(STAGES);
+    for (var i = 0; i < all.length; i++) if (all[i][0] === v) return all[i][1];
     return "New";
   }
   function isPaidOrder(o) { return o.payment === "paid" || o.payment === "refunded"; }
@@ -951,12 +967,13 @@
       applyEmailMode(data.emailMode);
       applyPaymentMode(data.paymentMode);
       $("[data-customer-hidden]").hidden = data.customerDetailsHidden !== true;
-      renderOrders();
+      var codes = state.orders.some(function (o) { return o.plaque && o.plaque.codes.length; });
+      return (codes ? loadQrLibrary().catch(function () {}) : Promise.resolve()).then(renderOrders);
     });
   }
 
   function updateNewCount() {
-    var n = (state.orders || []).filter(function (o) { return o.payment === "paid" && o.fulfilment === "new"; }).length;
+    var n = (state.orders || []).filter(function (o) { return o.payment === "paid" && (o.fulfilment === "new" || o.fulfilment === "awaiting_video"); }).length;
     var badge = $("[data-new-orders]");
     badge.textContent = n;
     badge.hidden = !n;
@@ -999,9 +1016,9 @@
         '</td><td class="a-num">' + i.qty + '</td><td class="a-num">' + pounds(i.unit) + '</td><td class="a-num">' + pounds(i.unit * i.qty) + '</td></tr>';
     }).join("");
 
-    var status = paid
+    var status = o.plaque ? "" : paid
       ? '<label class="a-o-status">Order status<select data-fulfilment="' + esc(o.ref) + '">' +
-          FULFILMENT.map(function (f) { return '<option value="' + f[0] + '"' + (o.fulfilment === f[0] ? " selected" : "") + '>' + f[1] + '</option>'; }).join("") +
+          (o.weekly ? FULFILMENT.slice(0, 2).concat([["made", "Made"]], FULFILMENT.slice(2)) : FULFILMENT).map(function (f) { return '<option value="' + f[0] + '"' + (o.fulfilment === f[0] ? " selected" : "") + '>' + f[1] + '</option>'; }).join("") +
         '</select><small>' + (o.fulfilmentUpdatedAt ? "Last changed " + esc(when(o.fulfilmentUpdatedAt)) : "Saved automatically when changed") + '</small></label>'
       : '<p class="a-muted a-small">Order status can be set once Stripe confirms payment.</p>';
 
@@ -1010,7 +1027,7 @@
       ? '<fieldset class="a-o-tracking" data-tracking="' + esc(o.ref) + '"><legend>Tracking (optional)</legend>' +
           '<p class="a-small a-muted">Add these before choosing Dispatched and they\'re included in the customer\'s dispatch email.</p>' +
           '<div class="a-o-tracking-row">' +
-            '<label>Carrier<input name="carrier" maxlength="60" value="' + esc(t.carrier || "") + '" placeholder="e.g. Royal Mail"></label>' +
+            '<label>Carrier<input name="carrier" maxlength="60" value="' + esc(t.carrier || "") + '" placeholder="e.g. Royal Mail or Evri"></label>' +
             '<label>Tracking number<input name="number" maxlength="80" value="' + esc(t.number || "") + '"></label>' +
             '<label>Tracking link<input name="url" type="url" maxlength="500" value="' + esc(t.url || "") + '" placeholder="https://"></label>' +
           '</div></fieldset>'
@@ -1025,10 +1042,13 @@
       var what = (e.refund.full ? "full refund" : "partial refund") + ", " + pounds(e.refund.amount);
       return '<li>' + (e.kind === "refund" ? "Refund email" : "Your refund notification") + ' (' + esc(what) + '): ' + emailNote(e, e.kind) + '</li>';
     });
+    // "Your video can't be used" emails and reminders, oldest first
+    var videoEmails = Object.keys(o.emails || {}).filter(function (key) { return o.emails[key] && o.emails[key].kind === "video_replacement"; })
+      .map(function (key) { return "<li>Request or reminder for a new video: " + emailNote(o.emails[key], "video_replacement") + "</li>"; });
     var emails = paid ? '<div class="a-o-emails"><h3>Customer emails</h3><ul>' +
       [["confirmation", "Order confirmation"], ["owner_copy", "Your copy"], ["dispatch", "Dispatch email"]].map(function (k) {
         return '<li>' + k[1] + ': ' + emailNote((o.emails || {})[k[0]], k[0]) + '</li>';
-      }).join("") + refundEmails.join("") + '</ul></div>' : "";
+      }).join("") + videoEmails.join("") + refundEmails.join("") + '</ul></div>' : "";
 
     return '<li class="a-order' + (paid ? "" : " is-unpaid") + '"><details data-order="' + esc(o.ref) + '"' + open + '>' +
       '<summary>' +
@@ -1058,6 +1078,8 @@
         '</table>' +
         (o.stockConflict ? '<p class="a-o-conflict"><strong>Stock conflict:</strong> this order was paid but there wasn\'t enough stock left, so stock wasn\'t reduced for it. Check you can make it, otherwise refund it in Stripe and contact the customer.</p>' : "") +
         (o.notes ? '<div class="a-o-notes"><h3>Customer notes</h3><p>' + esc(o.notes) + '</p></div>' : "") +
+        weeklyHtml(o) +
+        plaqueHtml(o) +
         emails +
         tracking +
         status +
@@ -1069,7 +1091,7 @@
     var f = state.orderFilter;
     var list = f === "all" ? all : all.filter(function (o) { return paymentGroup(o) === f; });
     var paid = all.filter(isPaidOrder).length;
-    var fresh = all.filter(function (o) { return o.payment === "paid" && o.fulfilment === "new"; }).length;
+    var fresh = all.filter(function (o) { return o.payment === "paid" && (o.fulfilment === "new" || o.fulfilment === "awaiting_video"); }).length;
     $("[data-order-count]").textContent = all.length
       ? all.length + (all.length === 1 ? " order" : " orders") + " · " + paid + " paid" + (fresh ? " · " + fresh + " new to process" : "")
       : "No orders yet";
@@ -1101,7 +1123,7 @@
       if (box) {
         var tref = box.getAttribute("data-tracking");
         api("orders/" + encodeURIComponent(tref), { method: "PUT", json: { tracking: trackingFrom(box) } }).then(function (r) {
-          for (var j = 0; j < state.orders.length; j++) if (state.orders[j].ref === tref) state.orders[j] = r.order;
+          for (var j = 0; j < state.orders.length; j++) if (state.orders[j].ref === tref) state.orders[j].tracking = r.order.tracking;
           updateNewCount();
           toast("Tracking details saved for " + tref + ".");
         }).catch(function (err) { toast(err.message, true); });
@@ -1279,6 +1301,414 @@
     });
   }
 
+  /* ---------- QR codes ---------- */
+
+  // Suggested delivery notes for the two plaque types (edit the note on the product itself)
+  var QR_DELIVERY = {
+    weekly: "Up to 5 working days to make, starting when your order is successfully paid. Delivery time is additional: normally 2–4 working days after dispatch by Royal Mail or Evri.",
+    personalised: "Up to 7 working days to make, starting once I've approved your video and have the required permissions. Delivery time is additional: normally 2–4 working days after dispatch by Royal Mail or Evri."
+  };
+  var DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+  state.qr = null;
+
+  // The QR generator is only downloaded when there is a QR code to draw
+  var qrLibrary = null;
+  function loadQrLibrary() {
+    if (!qrLibrary) {
+      qrLibrary = new Promise(function (resolve, reject) {
+        if (window.qrcode) return resolve();
+        var s = document.createElement("script");
+        s.src = "/assets/js/vendor/qrcode.js";
+        s.onload = function () { resolve(); };
+        s.onerror = function () { qrLibrary = null; reject(new Error("The QR code drawing tool couldn't load. Please refresh the page.")); };
+        document.head.appendChild(s);
+      });
+    }
+    return qrLibrary;
+  }
+
+  // Error correction Q: still scans with about a quarter of the code damaged or faint,
+  // which suits engraved wood. The clear border of 4 squares is part of the QR standard.
+  var QR_BORDER = 4;
+  function qrGrid(text) {
+    var q = window.qrcode(0, "Q");
+    q.addData(text);
+    q.make();
+    return q;
+  }
+  function qrSvg(text) {
+    var q = qrGrid(text), n = q.getModuleCount(), size = n + QR_BORDER * 2, d = "";
+    for (var r = 0; r < n; r++) {
+      for (var c = 0; c < n; c++) {
+        if (!q.isDark(r, c)) continue;
+        var run = 1;
+        while (c + run < n && q.isDark(r, c + run)) run++;
+        d += "M" + (c + QR_BORDER) + " " + (r + QR_BORDER) + "h" + run + "v1h-" + run + "z";
+        c += run - 1;
+      }
+    }
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + size + " " + size + '" width="40mm" height="40mm" shape-rendering="crispEdges"><rect width="' + size + '" height="' + size + '" fill="#fff"/><path d="' + d + '" fill="#000"/></svg>';
+  }
+  function qrPng(text) {
+    var q = qrGrid(text), n = q.getModuleCount(), size = n + QR_BORDER * 2, scale = Math.ceil(1600 / size);
+    var canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size * scale;
+    var ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#000";
+    for (var r = 0; r < n; r++) for (var c = 0; c < n; c++) if (q.isDark(r, c)) ctx.fillRect((c + QR_BORDER) * scale, (r + QR_BORDER) * scale, scale, scale);
+    return new Promise(function (resolve) { canvas.toBlob(resolve, "image/png"); });
+  }
+  function download(blob, name) {
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000); // iPhones ask before downloading
+  }
+
+  // On the live site the code shown is the real one. On a preview it opens this preview
+  // instead, and so do a personalised plaque's downloads: a code made here doesn't exist on
+  // the live site. Those files are named PREVIEW-TEST so they aren't engraved by mistake.
+  function qrShown(code, live) { return live ? "https://rogersmade.co.uk/q/" + code : location.origin + "/q/" + code; }
+  function qrBoxHtml(code, address, live) {
+    var real = live || code === "weekly", shown = qrShown(code, live);
+    function downloadButton(type) {
+      return '<button type="button" class="a-btn a-btn-ghost" data-qr-download="' + type + '" data-code="' + esc(code) + '" data-address="' + esc(real ? "https://rogersmade.co.uk/q/" + code : shown) +
+        '" data-name="' + (real ? "" : "PREVIEW-TEST-") + "rogers-made-qr-" + esc(code) + '">Download ' + type.toUpperCase() + "</button>";
+    }
+    return (window.qrcode ? '<img class="a-qr-img" src="data:image/svg+xml,' + encodeURIComponent(qrSvg(shown)) + '" alt="QR code for ' + esc(shown) + '">' : '<p class="a-small">Press Refresh to show the QR code.</p>') +
+      '<div><p class="a-qr-address">' + esc(address) + "</p>" +
+      (live ? "" : '<p class="a-muted a-small">' + (real
+        ? "The picture is a <strong>preview test code</strong> that opens this preview. Don't engrave it. The downloads contain the real address above, which starts working once this is live."
+        : "The picture and downloads are <strong>preview test codes</strong> that open this preview. Don't engrave them: the address above won't work on the live site.") + "</p>") +
+      '<div class="a-qr-tools">' +
+        '<a class="a-btn a-btn-ghost" href="' + esc(shown) + '" target="_blank" rel="noopener noreferrer">Test link</a>' +
+        downloadButton("svg") + downloadButton("png") +
+      "</div></div>";
+  }
+  function initQrDownloads() {
+    document.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-qr-download]");
+      if (!b) return;
+      var address = b.getAttribute("data-address"), name = b.getAttribute("data-name");
+      if (b.getAttribute("data-qr-download") === "svg") download(new Blob([qrSvg(address)], { type: "image/svg+xml" }), name + ".svg");
+      else qrPng(address).then(function (blob) { download(blob, name + ".png"); });
+    });
+  }
+  function ukDate(d) { return new Date(d).toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" }); }
+
+  /* ---------- QR Codes tab: the weekday videos ---------- */
+
+  function renderQr() {
+    var w = state.qr.weekly, now = w.playing, note = $("[data-qr-preview]");
+    note.hidden = state.qr.live;
+    note.textContent = "This is a private preview. Videos and codes added here stay here and never reach the live site.";
+    var added = state.products.some(function (p) { return p.id === "sample-personalised-video-qr-plaque"; });
+    $("[data-qr-testing]").hidden = !state.qr.canAddSamples;
+    $("[data-qr-add-samples]").hidden = added;
+    $("[data-qr-sample-link]").hidden = !added;
+    $("[data-qr-weekly-videos]").innerHTML = DAYS.map(function (day, i) {
+      var v = w.videos[i];
+      return '<div class="a-qr-video"><label>' + day + (i === 4 ? ' <span class="a-opt">also plays Saturday and Sunday</span>' : "") +
+        '<input type="url" inputmode="url" name="v' + i + '" maxlength="500" placeholder="https://youtu.be/…" value="' + esc(v ? v.url : "") + '"></label>' +
+        (v ? '<a class="a-link a-small" href="' + esc(v.url) + '" target="_blank" rel="noopener noreferrer">Watch</a>' : "") + "</div>";
+    }).join("");
+    $("[data-qr-now]").innerHTML = now
+      ? "<p><span>Playing now</span><strong>" + now.current + "'s video</strong></p><p><span>Next</span><strong>" + now.next + "'s video</strong></p><p><span>Changes</span><strong>" + esc(ukDate(now.changesAt)) + "</strong></p>"
+      : '<p class="a-small">Not live yet. Add a video for every weekday.</p>';
+    $("[data-qr-weekly-box]").innerHTML = qrBoxHtml("weekly", w.address, state.qr.live);
+  }
+
+  function loadQr() {
+    return Promise.all([api("qr"), loadQrLibrary()]).then(function (r) { state.qr = r[0]; renderQr(); });
+  }
+
+  function initQr() {
+    var weekly = $("[data-form=qr-weekly]");
+    weekly.addEventListener("submit", function (e) {
+      e.preventDefault();
+      setError(weekly, "");
+      var btn = $("button[type=submit]", weekly);
+      busy(btn, true);
+      api("qr/weekly", { method: "PUT", json: { videos: DAYS.map(function (d, i) { return weekly["v" + i].value.trim(); }) } })
+        .then(function (r) {
+          state.qr.weekly = r.weekly;
+          renderQr();
+          showPublishProblem(r);
+          toast(r.unchanged ? "Nothing had changed." : ["Weekday videos saved."].concat(r.warnings).join(" "), r.warnings.length > 0);
+        })
+        .catch(function (err) { setError(weekly, err.message); })
+        .then(function () { busy(btn, false); });
+    });
+    $("[data-qr-republish]").addEventListener("click", function () {
+      var btn = this;
+      busy(btn, true, "Publishing…");
+      api("qr/publish", { method: "POST", json: {} })
+        .then(function () { $$("[data-qr-problem]").forEach(function (el) { el.hidden = true; }); toast("All QR codes are up to date."); })
+        .catch(function (err) { toast(err.message, true); })
+        .then(function () { busy(btn, false); });
+    });
+    $("[data-qr-add-samples]").addEventListener("click", function () {
+      var btn = this;
+      busy(btn, true, "Adding…");
+      api("qr/samples", { method: "POST", json: {} }).then(loadProducts)
+        .then(function () { renderQr(); toast("Two sample plaques added to this preview's shop."); })
+        .catch(function (err) { toast(err.message, true); })
+        .then(function () { busy(btn, false); });
+    });
+  }
+
+  // Previews only: makes a pretend paid order for two plaques, then opens it in the Orders tab
+  function initTestOrder() {
+    $("[data-qr-test-order]").addEventListener("click", function () {
+      var btn = this;
+      busy(btn, true, "Creating…");
+      api("qr/test-order", { method: "POST", json: {} }).then(function (r) {
+        state.openOrders[r.ref] = true;
+        state.orderFilter = "all";
+        return loadOrders().then(function () {
+          show("orders");
+          var box = $('[data-plaque-order="' + r.ref + '"]');
+          if (box) box.scrollIntoView({ block: "center" });
+          toast("Test order " + r.ref + " created.");
+        });
+      }).catch(function (err) { toast(err.message, true); })
+        .then(function () { busy(btn, false); });
+    });
+  }
+
+  // If a change was saved but didn't reach the live code, that stays on screen (in both
+  // tabs) until "Publish again" works
+  function showPublishProblem(r) {
+    if (r.published === false) $$("[data-qr-problem]").forEach(function (el) { el.textContent = r.warnings[0]; el.hidden = false; });
+  }
+
+  /* ---------- Personalised video plaques (inside an order) ---------- */
+
+  var STAGES = [
+    ["awaiting_video", "Awaiting video"], ["video_received", "Video received"], ["video_replacement", "Video needs replacement"],
+    ["permissions_confirmed", "Permissions confirmed"], ["qr_created", "QR created"], ["qr_tested", "QR tested"],
+    ["ready", "Ready for production"], ["made", "Made"], ["dispatched", "Dispatched"]
+  ];
+  var REASONS = [["too_long", "Longer than 40 seconds"], ["children", "Shows a child (under 18)"], ["unsuitable", "Not suitable for a plaque"], ["unusable", "Can't be used properly (quality or file problem)"]];
+  var UNDO = { video_received: 1, video_replacement: 1, permissions_confirmed: 1, made: 1, dispatched: 1 };
+  var CHECKED = "I've watched this video. It's 40 seconds or less, shows no children, and is suitable.";
+
+  function tick(name, text) { return '<label class="a-check"><input type="checkbox" name="' + name + '"> <span>' + text + "</span></label>"; }
+  function plaqueButton(action, text, cls) { return '<button type="button" class="a-btn ' + (cls || "a-btn-primary") + '" data-plaque="' + action + '">' + text + "</button>"; }
+
+  function stagesHtml(o) {
+    var at = STAGES.map(function (s) { return s[0]; }).indexOf(o.fulfilment);
+    return '<ol class="a-stages">' + STAGES.map(function (s, i) {
+      if (s[0] === "video_replacement" && i !== at) return ""; // only a step when it happens
+      return '<li class="' + (i === at ? "is-now" : i < at ? "is-done" : "") + '"' + (i === at ? ' aria-current="step"' : "") + ">" + s[1] + "</li>";
+    }).join("") + "</ol>";
+  }
+
+  // "2027-01-05" as "Tuesday 5 January 2027"
+  function dayText(day) { return esc(new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })); }
+  function ukDay(d) { return esc(new Date(d).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "Europe/London" })); }
+
+  function permissionsHtml(p) {
+    var g = p.permissions;
+    if (!g) return '<p class="a-o-conflict"><strong>No permissions recorded.</strong> The video for this order can\'t be approved.</p>';
+    var w = g.wording, marketing = g.marketing
+      ? (g.marketingWithdrawnAt
+        ? "<strong>Marketing: withdrawn</strong> on " + esc(when(g.marketingWithdrawnAt)) + ". Don't use this video to promote Rogers Made, and take down anything already posted."
+        : '<strong>Marketing: allowed.</strong> Check that everyone recognisable in the video has agreed before you use it. <button type="button" class="a-link a-small" data-plaque="withdraw-marketing">Record that the customer withdrew this</button>')
+      : "<strong>Marketing: not allowed.</strong> Don't use this video to promote Rogers Made.";
+    return '<p>&#10003; All three permissions given on ' + esc(when(g.agreedAt)) + '.</p>' +
+      (w.delivery ? "<p>&#10003; Agreed that the 30 days for delivery start when you approve the video.</p>" : "") + '<p class="a-small">' + marketing + "</p>" +
+      '<details class="a-wording"><summary>Exact wording agreed (version ' + esc(g.version) + ')</summary><ol><li>' + esc(w.own) + "</li><li>" + esc(w.youtube) + "</li><li>" + esc(w.children) + "</li>" + (w.delivery ? "<li>" + esc(w.delivery) + "</li>" : "") + "</ol><p>Optional, " + (g.marketing ? "ticked" : "not ticked") + ": " + esc(w.marketing) + "</p></details>";
+  }
+
+  function plaqueStepHtml(o, p) {
+    var stage = o.fulfilment, many = p.bought > 1, left = p.bought - p.codes.length;
+    var reject = '<details class="a-reject"><summary>The video can\'t be used</summary>' +
+      '<p class="a-small a-muted">This emails the customer to ask for a replacement and tells them the 7 working days haven\'t started. It never counts as the customer\'s change of video.</p>' +
+      '<label>Reason<select name="reason"><option value="">Choose…</option>' + REASONS.map(function (r) { return '<option value="' + r[0] + '">' + r[1] + "</option>"; }).join("") + "</select></label>" +
+      '<label>Anything to add <span class="a-opt">optional, included in the email</span><textarea name="note" rows="2" maxlength="500"></textarea></label>' +
+      plaqueButton("reject", "Ask for a replacement", "a-btn-danger") + "</details>";
+    // Asked for by the customer before dispatch: one is free for each plaque
+    var freeLeft = p.changesUsed < p.bought;
+    var change = '<details class="a-reject"><summary>The customer wants a different video</summary>' +
+      '<p class="a-small a-muted">' + (freeLeft ? "<strong>This is free.</strong> It uses " + (many ? "one of the free changes" : "the free change") + " before dispatch, not the one after dispatch."
+        : "<strong>The free change before dispatch has been used.</strong> You can decline another. If you agree to it, first tell the customer any price and that the delivery date will change.") +
+        " Don't use this for a video you couldn't accept or your own mistake.</p>" +
+      '<p class="a-small a-muted">Tell the customer to send the new video within 14 days, and that the 7 working days and the 30 days for delivery start again when you approve it. The QR code stays the same but needs testing again. Keep the approved video until the new one works. No email is sent.</p>' +
+      (freeLeft ? "" : tick("agreed", "I've told the customer any price and the new delivery date, and they've agreed.")) +
+      plaqueButton("change", "Wait for the new video", "a-btn-ghost") + "</details>";
+    reject += change;
+    if (stage === "awaiting_video") return "<p>Waiting for the customer to send " + (many ? p.bought + " videos" : "their video") + " on WhatsApp.</p>" + plaqueButton("received", many ? "All videos received" : "Video received");
+    if (stage === "video_replacement") return pendingHtml(p) + "<p>Waiting for a new video. The 7 working days and the 30 days for delivery start when you approve it." + (p.codes.length ? " <strong>This order already has a QR code: deactivate it if its video shouldn't be seen.</strong>" : "") + "</p>" + plaqueButton("received", "New video received");
+    if (stage === "video_received") return "<p>Watch " + (many ? "every video" : "the video") + ", then approve it. The 7 working days and the 30 days for delivery start when you do. Let the customer know on WhatsApp, with the latest delivery date.</p>" +
+      tick("checked", many ? "I've watched every video. Each is 40 seconds or less, shows no children, and is suitable." : CHECKED) + plaqueButton("approve", "Approve and start the 7 working days") + reject;
+    if (stage === "permissions_confirmed") return '<p><strong>Create the QR code' + (many ? "s (" + left + " of " + p.bought + " left)" : "") + '.</strong> Upload the video to YouTube as <strong>Unlisted</strong>, then paste its link.</p>' +
+      '<label>YouTube link<input type="url" inputmode="url" name="url" maxlength="500" placeholder="https://youtu.be/…"></label>' +
+      tick("checked", CHECKED) + plaqueButton("create", "Create QR Code") + reject;
+    if (stage === "qr_created") return "<p>Scan " + (many ? "each code" : "the code") + " below with your phone. When it opens the right video, press <strong>It works</strong>. The order then moves to Ready for production.</p><p class=\"a-small a-muted\">If you've just approved a new video, first save its link under <strong>Correct or replace the video</strong>. Until then, the code opens the earlier one.</p>" + reject;
+    if (stage === "ready") return "<p>Tested and ready. Download the QR code" + (many ? "s" : "") + " below and make the plaque" + (many ? "s" : "") + ".</p>" + plaqueButton("made", "Mark as made") + reject;
+    if (stage === "made") return "<p>Add the Royal Mail or Evri tracking number below if you have one, then mark the order as dispatched. The customer is emailed.</p>" + plaqueButton("dispatch", "Mark as dispatched") + change;
+    return "<p>Dispatched on " + esc(when(o.fulfilmentUpdatedAt)) + ".</p>";
+  }
+
+  // While waiting for the video the customer asked to change to: the 14 days, the reminder, then
+  // the 7 days after which the order can go ahead with the last approved video
+  function pendingHtml(p) {
+    var w = p.pending;
+    if (!w) return "";
+    var html = "<p><strong>The customer asked to change the video</strong> on " + ukDay(w.askedAt) + ". They have until the end of " + dayText(w.sendBy) + " to send it.</p>";
+    if (w.canRemind) html += "<p>It hasn't arrived in time. Send a reminder, which gives them 7 more days.</p>" + plaqueButton("remind", "Email a reminder");
+    if (w.remindedAt) html += "<p>Reminder sent on " + ukDay(w.remindedAt) + ". They have until the end of " + dayText(w.continueAfter) + ".</p>" +
+      (!p.lastApprovedAt ? "<p>No earlier video has been approved, so there's nothing to fall back on. If there's no suitable video within 30 days of the order, either of you can cancel for a full refund.</p>" : "");
+    if (w.canContinue) html += '<details class="a-reject" open><summary>Finish the order with the last approved video</summary><p class="a-small a-muted">Approved on ' + ukDay(p.lastApprovedAt) + ". Check it hasn't been deleted, and that nobody has asked you not to use it. The 7 working days and the 30 days for delivery start again today. Tell the customer you're going ahead, with the latest delivery date.</p>" +
+      tick("checked", "I still have permission to use the last approved video.") + plaqueButton("continue", "Continue with the last approved video") + "</details>";
+    return html;
+  }
+
+  var CHANGE_REASONS = [["customer", "The customer wants a different video"], ["content", "Removed because of its content, and I couldn't have spotted it when I approved it"], ["fault", "A fault, my mistake (including something I should have spotted), a YouTube mistake, or a problem with my channel"]];
+
+  function codeHtml(o, p, c, n) {
+    var paid = o.payment === "paid", off = c.status === "deactivated";
+    // After dispatch only: what each reason costs, and what must be agreed first
+    var sent = !!p.freeReplacementUntil, now = new Date();
+    var free = sent && !c.replacementUsedAt && new Date(p.freeReplacementUntil) > now, inTerm = sent && new Date(p.availableUntil) > now;
+    var rules = !sent
+      ? '<p class="a-small a-muted">If the customer wants a different video, choose <strong>The customer wants a different video</strong> above first, and approve the new one before saving it here. The free change after dispatch isn\'t affected.</p>'
+      : '<p class="a-small">' + (free ? "<strong>Free change after dispatch: available</strong> until " + ukDay(p.freeReplacementUntil) + "."
+          : c.replacementUsedAt ? "<strong>Free change after dispatch: used</strong> on " + ukDay(c.replacementUsedAt) + "."
+          : "<strong>Free change after dispatch: expired</strong> on " + ukDay(p.freeReplacementUntil) + ".") + '</p><ul class="a-small a-muted">' +
+        "<li><strong>The customer wants a different video:</strong> " + (free ? "uses the free change." : "at your discretion, so you can decline it. Tell them the price first, and don't go ahead or charge unless they agree.") + "</li>" +
+        "<li><strong>YouTube or you removed it because of its content</strong> (it broke YouTube's rules or your video rules), <strong>and you couldn't reasonably have spotted the problem when you approved it</strong>: " + (free ? "uses the free change." : inTerm ? "<strong>accept a suitable replacement and charge no more than " + esc(p.contentCharge) + "</strong>, until " + ukDay(p.availableUntil) + ". Tell them the charge first, and don't go ahead or charge unless they agree." : "the 24 months have passed, so it's at your discretion. Agree any price first.") + " Tell them why it was removed if you know, and ask YouTube for a review if its decision looks wrong. You can refuse a new video that breaks the rules, but explain why. If the code needs to be off while you wait, deactivate it. Don't delete it, or the plaque can never work again.</li>" +
+        "<li><strong>A fault, your mistake, a YouTube mistake, or a problem with your channel:</strong> always free, and never uses the free change. This includes a video you removed in error, and <strong>anything already visible that you should reasonably have spotted when you approved the video</strong>, such as a child in the background. Accept a suitable replacement for the same QR code and don't charge.</li></ul>";
+    var history = c.changes.length ? '<p class="a-small a-muted">Changes since dispatch: ' + c.changes.map(function (h) {
+      return ukDay(h.at) + ", " + { customer: "customer's choice", content: "removed for its content", fault: "fault or mistake (free)" }[h.reason] + (h.usedFree ? " (free change used)" : "");
+    }).join("; ") + ".</p>" : "";
+    return '<li class="a-plaque-code" data-code-id="' + esc(c.id) + '"><h4>' + (p.bought > 1 ? "Plaque " + n : "QR code") +
+        ' <span class="a-badge ' + (off ? "is-failed" : "is-paid") + '">' + (off ? "Deactivated" : "Active") + '</span> <span class="a-badge ' + (c.testedAt ? "is-paid" : "is-pending") + '">' + (c.testedAt ? "Tested" : "Not tested") + "</span></h4>" +
+      '<div class="a-qr-box">' + qrBoxHtml(c.id, c.address, p.live) + "</div>" +
+      '<p class="a-small">Opens: ' + (c.url ? '<a class="a-link" href="' + esc(c.url) + '" target="_blank" rel="noopener noreferrer">' + esc(c.url) + "</a>" : "no video") + (c.testedAt ? " · Tested " + esc(when(c.testedAt)) : "") + "</p>" +
+      history + '<div class="a-qr-tools">' +
+        (paid && !off && !c.testedAt ? '<button type="button" class="a-btn a-btn-primary" data-code-action="tested">I\'ve scanned it. It works</button>' : "") +
+        (off ? (paid ? '<button type="button" class="a-btn a-btn-ghost" data-code-action="reactivate">Reactivate</button>' : "") + '<button type="button" class="a-btn a-btn-danger" data-code-action="delete">Delete permanently</button>'
+          : '<button type="button" class="a-btn a-btn-ghost" data-code-action="deactivate">Deactivate</button>') + "</div>" +
+      (paid ? '<details class="a-reject"><summary>Correct or replace the video</summary><p class="a-small a-muted">The QR code stays the same, so the plaque keeps working. Test it again afterwards.</p>' + rules +
+        (sent ? '<label>Why is it changing?<select name="reason"><option value="">Choose…</option>' + CHANGE_REASONS.map(function (r) { return '<option value="' + r[0] + '">' + r[1] + "</option>"; }).join("") + "</select></label>" : "") +
+        '<label>New YouTube link<input type="url" inputmode="url" name="url" maxlength="500" placeholder="https://youtu.be/…"></label>' + tick("checked", CHECKED) +
+        (sent && !free ? tick("agreed", "The customer has agreed to this change and any price. (Not needed for a fault.)") : "") +
+        '<button type="button" class="a-btn a-btn-primary" data-code-action="replace">Save new video</button></details>' : "") + "</li>";
+  }
+
+  // The day production should finish, for both plaque types
+  function finishBy(due) {
+    return '<p><strong>Finish making by ' + esc(new Date(due + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })) + '</strong></p><p class="a-small a-muted">The date to finish the plaque and mark it as made, not the delivery date. Leaves out weekends and bank holidays in England. Delivery is additional: normally 2–4 working days after dispatch.</p>';
+  }
+
+  // The latest day the order can arrive: 30 calendar days from payment or video approval
+  function deliveryHtml(o, d, from) {
+    if (!d) return "";
+    var gone = o.fulfilment === "dispatched" || o.fulfilment === "completed";
+    return "<p><strong>Latest delivery date: " + dayText(d.latest) + '</strong></p><p class="a-small a-muted">30 days from ' + from + ". The whole order must arrive by then." +
+      (d.workingDay !== d.latest ? " That's a weekend or bank holiday in England, so aim for " + dayText(d.workingDay) + "." : "") + "</p>" +
+      (d.passed && !gone && o.payment === "paid" ? '<p class="a-o-conflict"><strong>This date has passed.</strong> Tell the customer and offer a new date. If they\'d rather cancel, they\'re due a full refund, including delivery.</p>' : "");
+  }
+  function availableHtml(until) { return until ? "<p><strong>Video available until at least " + ukDay(until) + '</strong></p><p class="a-small a-muted">24 months from dispatch. A minimum: keep it going for as long as you run the service.</p>' : ""; }
+
+  function weeklyHtml(o) {
+    var w = o.weekly;
+    if (!w || o.payment !== "paid" || !w.productionDue) return "";
+    var finished = ["made", "dispatched", "completed"].indexOf(o.fulfilment) > -1;
+    return '<section class="a-plaque"><h3>Weekly motivational plaque</h3><p class="a-small a-muted">' + w.bought + (w.bought === 1 ? " plaque" : " plaques") + ' bought</p>' +
+      '<div class="a-plaque-facts"><div><h4>Production: 5 working days</h4><p>Started ' + esc(when(o.paidAt)) + ", when the order was paid.</p>" +
+      (finished ? "<p><strong>Production finished.</strong></p>" : finishBy(w.productionDue) +
+        '<p class="a-small a-muted">' + (o.plaque ? "Sent with the personalised plaque, once that is finished. Marking the order as made covers both." : "When it's finished, set the order status to Made.") + "</p>") +
+      (o.plaque ? '<p class="a-small a-muted">The latest delivery date for the whole order is 30 days from approval of the personalised video, shown below.</p>' : deliveryHtml(o, w.deliveryDue, "payment")) + availableHtml(w.availableUntil) +
+      "</div></div></section>";
+  }
+
+  function plaqueHtml(o) {
+    var p = o.plaque;
+    if (!p || !isPaidOrder(o)) return "";
+    var inner = p.codesHidden ? '<p class="a-muted">' + esc(p.codesHidden) + "</p>" :
+      stagesHtml(o) +
+      '<div class="a-plaque-facts"><div><h4>Customer\'s permissions</h4>' + permissionsHtml(p) + "</div><div><h4>Production: 7 working days</h4>" +
+        (p.productionStartedAt
+          ? "<p>Started " + esc(when(p.productionStartedAt)) + '.</p>' + (o.fulfilment === "made" || o.fulfilment === "dispatched" ? "<p><strong>Production finished.</strong></p>" : finishBy(p.productionDue)) + deliveryHtml(o, p.deliveryDue, "video approval")
+          : "<p>Not started. The 7 working days, and the 30 days for delivery, start when you approve the video.</p>") +
+        (p.missedDelivery ? '<p class="a-o-conflict"><strong>This order was already late</strong> when its clock was stopped: it was due by ' + dayText(p.missedDelivery) + ". A new delivery date doesn't take away the customer's right to cancel for a full refund.</p>" : "") +
+        (p.firstApprovedAt ? '<p class="a-small">Video first approved: ' + esc(when(p.firstApprovedAt)) + "</p>" : "") +
+        '<p class="a-small">Free change before dispatch: <strong>' + (p.bought > 1 ? Math.min(p.changesUsed, p.bought) + " of " + p.bought + " used" : p.changesUsed ? "used" : "available") + "</strong>" +
+          (p.changesUsed > p.bought ? " (" + p.changesUsed + " changes in all)" : "") + "</p>" + availableHtml(p.availableUntil) + "</div></div>" +
+      (o.payment === "paid" ? '<div class="a-plaque-step"><h4>Next step</h4>' + plaqueStepHtml(o, p) + (UNDO[o.fulfilment] ? '<p><button type="button" class="a-link a-small" data-plaque="undo">Pressed by mistake? Undo the last step</button></p>' : "") + "</div>"
+        : '<p class="a-o-conflict"><strong>Refunded in full.</strong> No new QR codes can be made. ' + (p.codes.length ? "Deactivate the QR code, then delete it, and delete the video from YouTube." : "") + "</p>") +
+      (p.codes.length ? '<ul class="a-plaque-codes">' + p.codes.map(function (c, i) { return codeHtml(o, p, c, i + 1); }).join("") + "</ul>" : "");
+    return '<section class="a-plaque" data-plaque-order="' + esc(o.ref) + '"><h3>Personalised video plaque</h3>' +
+      '<p class="a-small a-muted">Order ' + esc(o.ref) + (o.customerName ? " · " + esc(o.customerName) : "") + " · " + p.bought + (p.bought === 1 ? " plaque" : " plaques") + " bought · " + p.codes.length + " of " + p.bought + " QR " + (p.bought === 1 ? "code" : "codes") + " created</p>" +
+      inner + '<p class="a-error" data-error role="alert" hidden></p></section>';
+  }
+
+  var DELETE_WARNING = "Permanently delete this QR code?\n\nThe plaque will never work again and this can't be undone. The code is retired and its video link and order link are removed.\n\nYou also need to delete, by hand: the YouTube video, the WhatsApp messages and video, and any copies on your phone or computer.";
+
+  function initPlaques() {
+    $("[data-order-list]").addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-plaque], [data-code-action]");
+      if (!btn) return;
+      var box = btn.closest("[data-plaque-order]"), ref = box.getAttribute("data-plaque-order"), base = "orders/" + encodeURIComponent(ref);
+      var action = btn.getAttribute("data-plaque"), codeAction = btn.getAttribute("data-code-action"), code = btn.closest("[data-code-id]");
+      var near = btn.closest(".a-reject") || btn.closest(".a-plaque-step") || box;
+      function field(name) { return $('[name="' + name + '"]', near); }
+      function ticked(name) { var f = field(name); return !!(f && f.checked); }
+      var path = base + "/plaque", method = "POST", body = { action: action }, done = "Saved.";
+      if (action === "create") { path = base + "/codes"; body = { url: field("url").value.trim(), checked: ticked("checked") }; done = "QR code created. Now scan it to test it."; }
+      else if (action === "approve") { body.checked = ticked("checked"); done = "Video approved. The 7 working days and the 30 days for delivery have started."; }
+      else if (action === "remind") done = "Reminder recorded. The customer has 7 more days.";
+      else if (action === "continue") { body.checked = ticked("checked"); done = "Going ahead with the last approved video. Scan the code to check it opens that one."; }
+      else if (action === "reject") { body.reason = field("reason").value; body.note = field("note").value; }
+      else if (action === "change") {
+        if (!confirm("Wait for a different video from the customer?\n\nThe 7 working days and the 30 days for delivery stop, and start again when you approve the new video. This counts as a change before dispatch. No email is sent.")) return;
+        body.agreed = ticked("agreed");
+        done = "Waiting for the customer's new video.";
+      } else if (action === "undo") {
+        if (!confirm("Undo the last step?" + (/video_replacement|dispatched/.test(state.orders.filter(function (o) { return o.ref === ref; })[0].fulfilment) ? "\n\nThe customer's email can't be taken back." : ""))) return;
+      } else if (action === "withdraw-marketing") {
+        if (!confirm("Record that the customer has withdrawn marketing permission?\n\nThis can't be undone. You must stop using the video to promote Rogers Made and take down anything already posted.")) return;
+        done = "Marketing permission withdrawn.";
+      } else if (action === "dispatch") { path = base; method = "PUT"; body = { fulfilment: "dispatched", tracking: trackingFrom(box.parentNode.querySelector("fieldset[data-tracking]")) }; }
+      else if (codeAction) {
+        path = base + "/codes/" + code.getAttribute("data-code-id");
+        body = { action: codeAction };
+        if (codeAction === "replace") { method = "PUT"; body = { url: field("url").value.trim(), checked: ticked("checked"), reason: field("reason") ? field("reason").value : undefined, agreed: ticked("agreed") }; done = "Video changed. The QR code is the same. Now test it again."; }
+        if (codeAction === "tested") done = "QR code marked as tested.";
+        if (codeAction === "deactivate") {
+          if (!confirm("Deactivate this QR code?\n\nAnyone scanning the plaque will see “This video isn't available”. The video stays on YouTube until you make it private or delete it there.")) return;
+          done = "QR code deactivated.";
+        }
+        if (codeAction === "reactivate") done = "QR code switched back on.";
+        if (codeAction === "delete") { if (!confirm(DELETE_WARNING)) return; done = "QR code deleted. Now delete the YouTube video, WhatsApp messages and any saved copies."; }
+      }
+      setError(box, "");
+      busy(btn, true, "Working…");
+      api(path, { method: method, json: body }).then(function (r) {
+        return loadQrLibrary().catch(function () {}).then(function () {
+          state.orders = state.orders.map(function (o) { return o.ref === ref ? r.order : o; });
+          renderOrders();
+          showPublishProblem(r);
+          var warnings = r.warnings || [], email = r.email || r.dispatchEmail;
+          if (r.order.fulfilment === "ready" && codeAction === "tested") done += " The order is ready for production.";
+          if (action === "dispatch") done = "Order " + ref + " marked as dispatched.";
+          if (email === "sent") done += r.order.customerHidden ? " Test email sent to you." : " The customer has been emailed.";
+          if (email === "failed") done += " The email couldn't be sent yet and will be retried automatically.";
+          if (email === "skipped") done += " No email was sent.";
+          toast([done].concat(warnings).join(" "), warnings.length > 0 || email === "failed");
+        });
+      }).catch(function (err) { busy(btn, false); setError($("[data-error]", box), err.message); });
+    });
+  }
+
   /* ---------- Tabs & start ---------- */
 
   function initTabs() {
@@ -1294,6 +1724,10 @@
           show("past-projects");
           if (state.pastPhotos) renderPastProjects();
           loadPastProjects().catch(function (err) { toast(err.message, true); });
+        } else if (tab === "qr") {
+          resetPreview();
+          show("qr");
+          loadQr().catch(function (err) { toast(err.message, true); });
         } else if (tab === "orders") {
           resetPreview();
           show("orders");
@@ -1313,6 +1747,10 @@
   initVideo();
   initOrders();
   initPastProjects();
+  initQr();
+  initTestOrder();
+  initPlaques();
+  initQrDownloads();
   initTabs();
 
   if (!handleEmailLink()) {

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, integer, jsonb, timestamp, boolean, check } from "drizzle-orm/pg-core";
+import { pgTable, text, integer, jsonb, timestamp, boolean, check, index } from "drizzle-orm/pg-core";
 
 // One row per shop product. Prices are stored in pence to avoid rounding errors.
 export const products = pgTable("products", {
@@ -19,6 +19,9 @@ export const products = pgTable("products", {
   details: jsonb().$type<[string, string][]>().notNull().default([]),
   badge: text().notNull().default(""),
   sortOrder: integer("sort_order").notNull().default(0),
+  // "" for ordinary products, "weekly" or "personalised" for QR code plaques. Decides the
+  // instructions, WhatsApp link and email wording, so none of it depends on the product's name.
+  qrType: text("qr_type").notNull().default(""),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (t) => [check("products_stock_not_negative", sql`${t.stock} >= 0`)]);
@@ -35,8 +38,30 @@ export const siteSettings = pgTable("site_settings", {
 // the same last piece. Marked "paid" (and stock reduced) only once Stripe confirms
 // payment; released (expired/failed) when Stripe says the checkout ended unpaid.
 // status = payment status: pending | paid | failed | expired | refunded
-// fulfilment = order progress set in the admin: new | processing | dispatched | completed
-export type OrderItem = { id: string; name: string; qty: number; unitPence: number; note?: string };
+// fulfilment = order progress set in the admin: new | processing | dispatched | completed,
+//   or one of PLAQUE_STAGES (lib/plaques.ts) for orders with a personalised video plaque;
+//   orders with a weekly plaque can also be marked as made
+// video: true marks a personalised video plaque and weekly: true a weekly motivational plaque,
+// as they were when the order was placed
+export type OrderItem = { id: string; name: string; qty: number; unitPence: number; note?: string; video?: true; weekly?: true };
+// What the customer agreed to at checkout for a personalised video plaque, with the exact
+// wording they saw. Never sent to Stripe.
+export type VideoPermissions = {
+  version: string; agreedAt: string; wording: { own: string; youtube: string; children: string; marketing: string; delivery?: string };
+  own: true; youtube: true; children: true; marketing: boolean; marketingWithdrawnAt?: string;
+  delivery?: true; // the delivery period, which starts when the video is approved
+};
+// Dates behind a personalised order's video, changed only by the admin's plaque steps
+// (lib/qr-admin.ts). All times are ISO text. Nothing personal is kept here.
+export type PlaqueLog = {
+  firstApprovedAt?: string; // the original approval: never replaced by a later one
+  lastApprovedAt?: string; // the last video approved, while it can still be used
+  changes?: number; // changes the customer asked for before dispatch
+  missed?: string; // a latest delivery date ("2027-01-05") that had passed before the clock was stopped
+  // The customer has asked for a different video and it hasn't been approved yet
+  pending?: { at: string; stage: string; startedAt?: string; rejected?: true; remindedAt?: string };
+  before?: { stage: string; startedAt?: string; log: PlaqueLog }; // to undo the last approval
+};
 export const orders = pgTable("orders", {
   id: text().primaryKey(), // order reference, e.g. RM-261128-4F7K2Q
   stripeSessionId: text("stripe_session_id").unique(),
@@ -64,16 +89,43 @@ export const orders = pgTable("orders", {
   trackingCarrier: text("tracking_carrier").notNull().default(""),
   trackingNumber: text("tracking_number").notNull().default(""),
   trackingUrl: text("tracking_url").notNull().default(""),
+  // Orders with a personalised video plaque only
+  videoPermissions: jsonb("video_permissions").$type<VideoPermissions>(),
+  productionStartedAt: timestamp("production_started_at"), // when the current video was approved: the 7 working days and the 30 days start here
+  plaqueLog: jsonb("plaque_log").$type<PlaqueLog>(),
 });
+
+// One row per personalised video plaque QR code: https://rogersmade.co.uk/q/<id>.
+// The id is random, engraved on the plaque, never changed and never reused. This table is
+// the master record; scans never read it. What a scan needs (the video ID and format of
+// ACTIVE codes only) is copied to file storage when something is saved (lib/qr-admin.ts).
+// Customer details stay in the order. changes: when and why the video was changed after dispatch. status: active | deactivated | deleted (details removed)
+export type VideoChange = { at: string; reason: "customer" | "content" | "fault"; usedFree?: true };
+export const qrCodes = pgTable("qr_codes", {
+  id: text().primaryKey(),
+  orderId: text("order_id").references(() => orders.id, { onDelete: "set null" }),
+  youtubeId: text("youtube_id").notNull().default(""),
+  videoFormat: text("video_format").notNull().default("video"), // shorts | video
+  status: text().notNull().default("active"),
+  checkedAt: timestamp("checked_at"), // when the owner confirmed this video is suitable
+  testedAt: timestamp("tested_at"), // when the owner confirmed the code opens the right video
+  replacementUsedAt: timestamp("replacement_used_at"), // the customer's one free change after dispatch
+  changes: jsonb().$type<VideoChange[]>(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (t) => [index("qr_codes_order_id_idx").on(t.orderId)]);
 
 // One row per order email (id = "<order ref>:<kind>"). The row is claimed before
 // sending, so each email goes out at most once even if Stripe repeats an event or
 // two requests arrive together. Failed sends are retried by retry-order-emails.
 // kind: confirmation (to the customer) | owner_copy (to Rogers Made) | dispatch
 //       | refund (to the customer) | refund_owner (to Rogers Made)
+//       | video_replacement (to the customer: this video can't be used, or a reminder to send the new one)
 // Refund emails are one pair per refund: id = "<order ref>:refund:<total refunded in pence>".
 // status: queued | sending | sent | failed | skipped
 export type RefundEmailDetails = { amountPence: number; totalRefundedPence: number; full: boolean; refundedAt: string };
+// reason: why the video can't be used, or "reminder" for a new video that hasn't arrived
+export type VideoEmailDetails = { reason: string; note: string; sendBy?: string; canContinue?: boolean };
 export const orderEmails = pgTable("order_emails", {
   id: text().primaryKey(),
   orderId: text("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
@@ -87,5 +139,5 @@ export const orderEmails = pgTable("order_emails", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
   sentAt: timestamp("sent_at"),
-  details: jsonb().$type<RefundEmailDetails>(), // refund emails only: what this refund was
+  details: jsonb().$type<RefundEmailDetails | VideoEmailDetails>(), // refund and video emails only
 });
