@@ -15,6 +15,9 @@ import { emailMode, emailStatus, sendDispatchEmail, sendSampleConfirmation, send
 import { safeUrl } from "../lib/email-templates.js";
 import { isLiveSite } from "../lib/deploy.js";
 import { cleanupStatus, ensurePreviewCleanup } from "../lib/preview-cleanup.js";
+import { QR_TYPES } from "../lib/qr.js";
+import { handlePlaque, handleQr, plaquesForAdmin } from "../lib/qr-admin.js";
+import { WEEKLY_DAYS, availableUntil, deliveryDue, plaquesBought, weeklyBought, workingDaysAfter } from "../lib/plaques.js";
 import {
   PAST_PROJECTS_CACHE_TAG, PAST_PROJECTS_KEY, PAST_PROJECTS_MAX, cleanPastPhotos, getPastPhotos, isPastPhotoId,
   type PastPhoto,
@@ -110,10 +113,15 @@ function parseProduct(body: Record<string, unknown>) {
     .map((d) => [str(Array.isArray(d) ? d[0] : "", 60), str(Array.isArray(d) ? d[1] : "", 300)] as [string, string])
     .filter((d) => d[0] && d[1])
     .slice(0, 20);
+  // QR plaque type. Left as it is when not sent (e.g. by an admin page opened before this existed).
+  const qrType = body.qrType === undefined ? undefined : str(body.qrType, 20);
+  if (qrType !== undefined && !QR_TYPES.includes(qrType)) return { error: "Please choose a valid QR plaque type." };
+  const deliveryNote = str(body.deliveryNote, 200);
+  if (qrType && !deliveryNote) return { error: "QR plaques need a delivery note, so customers see how long production and delivery take before they pay." };
   return {
     data: {
-      name, category, pricePence, deliveryPence, stock, images, details,
-      deliveryNote: str(body.deliveryNote, 200),
+      name, category, pricePence, deliveryPence, stock, images, details, deliveryNote,
+      ...(qrType === undefined ? {} : { qrType }),
       personalisation: str(body.personalisation, 600),
       summary: str(body.summary, 300),
       description: strList(body.description, 20, 3000),
@@ -199,7 +207,18 @@ const showCustomerDetails = () => isLiveSite();
 const withEmails = async (rows: OrderRow[]) => {
   const show = showCustomerDetails();
   const map = await emailStatus(rows.map((r) => r.id)).catch((err) => { console.error("email status", err); return new Map(); });
-  return rows.map((r) => (show ? toAdminOrder(r, map.get(r.id) || {}) : toHiddenOrder(r, map.get(r.id) || {})));
+  const plaques = await plaquesForAdmin(rows); // QR codes and permissions; no customer details
+  return rows.map((r) => ({
+    ...(show ? toAdminOrder(r, map.get(r.id) || {}) : toHiddenOrder(r, map.get(r.id) || {})),
+    ...(plaques.has(r.id) ? { plaque: plaques.get(r.id) } : {}),
+    // Weekly plaques: worked out from the payment time already on the order
+    ...(weeklyBought(r) ? { weekly: {
+      bought: weeklyBought(r), productionDue: r.paidAt && workingDaysAfter(r.paidAt, WEEKLY_DAYS),
+      // Sent with a personalised plaque, it has that plaque's delivery date instead
+      deliveryDue: r.paidAt && !plaquesBought(r) ? deliveryDue(r.paidAt) : null,
+      availableUntil: r.fulfilment === "dispatched" && r.fulfilmentUpdatedAt ? availableUntil(r.fulfilmentUpdatedAt) : null,
+    } } : {}),
+  }));
 };
 
 /* ---------- Handler ---------- */
@@ -276,9 +295,34 @@ export default async (req: Request, context: Context) => {
         return json({ ok: true });
       }
 
-      const parsed = parseProduct(await req.json());
+      const body = await req.json();
+      const parsed = parseProduct(body);
       if ("error" in parsed) return json({ error: parsed.error }, 400);
-      const [row] = await db.update(products).set({ ...parsed.data, updatedAt: new Date() }).where(eq(products.id, id)).returning();
+      // A sale may have reduced stock since the editor was opened. stockWas is the stock
+      // the editor started from: if the admin didn't change the number, stock isn't written
+      // at all; if they did, it's only saved while the stored stock is still stockWas
+      // (checked inside the update itself, so a sale at the same moment can't slip through).
+      const { stock, ...rest } = parsed.data;
+      const known = Number.isInteger(body.stockWas);
+      const stockWas: number = known ? body.stockWas : existing.stock;
+      // No stockWas: an Admin page opened before this check existed. It can't say whether
+      // the number was edited, so it may only save if stock is the same.
+      if (!known && stock !== existing.stock) {
+        return json({ error: "The stock number may be out of date. Nothing has been saved. Please refresh the page and make your changes again." }, 409);
+      }
+      const changed = stock !== stockWas;
+      const [row] = await db.update(products)
+        .set({ ...rest, ...(changed ? { stock } : {}), updatedAt: new Date() })
+        .where(changed ? and(eq(products.id, id), eq(products.stock, stockWas)) : eq(products.id, id))
+        .returning();
+      if (!row) {
+        const [now] = await db.select({ stock: products.stock }).from(products).where(eq(products.id, id));
+        if (!now) return json({ error: "Product not found." }, 404);
+        return json({
+          error: `Stock has changed from ${stockWas} to ${now.stock} since you opened this product, most likely because of a sale. Nothing has been saved yet. Check the stock number, then press Save again.`,
+          currentStock: now.stock,
+        }, 409);
+      }
       // Remove photos that were taken off this product
       const kept = new Set(uploadKeys(row.images));
       await deletePhotos(uploadKeys(existing.images).filter((k) => !kept.has(k)));
@@ -316,15 +360,31 @@ export default async (req: Request, context: Context) => {
       }
     }
 
+    // Personalised video plaques: the video, its QR codes and the steps up to "made"
+    const plaqueMatch = /^orders\/([A-Za-z0-9-]{1,40})\/((?:plaque|codes)(?:\/[0-9a-z]+)?)$/.exec(path);
+    if (plaqueMatch) {
+      const result = await handlePlaque(plaqueMatch[1], plaqueMatch[2], method, await req.json().catch(() => ({})));
+      if ("error" in result) return json({ error: result.error }, result.status);
+      const [row] = await db.select().from(orders).where(eq(orders.id, plaqueMatch[1]));
+      const [order] = await withEmails([row]);
+      return json({ order, ...result });
+    }
+
     const orderMatch = /^orders\/([A-Za-z0-9-]{1,40})$/.exec(path);
     if (orderMatch && method === "PUT") {
       const body = await req.json().catch(() => ({}));
       const changes: Partial<OrderRow> = {};
       if (body?.fulfilment !== undefined) {
         const fulfilment = str(body.fulfilment, 20);
-        if (!FULFILMENT.includes(fulfilment)) return json({ error: "Please choose a valid order status." }, 400);
+        // Orders with a personalised video plaque have their own steps (lib/plaques.ts)
+        const [o] = await db.select({ items: orders.items, fulfilment: orders.fulfilment }).from(orders).where(eq(orders.id, orderMatch[1]));
+        if (o && plaquesBought(o)) {
+          if (fulfilment !== "dispatched" || !["made", "dispatched"].includes(o.fulfilment)) return json({ error: "Mark the plaque as made before dispatching the order." }, 409);
+        } else if (!FULFILMENT.includes(fulfilment) && !(fulfilment === "made" && o && weeklyBought(o))) return json({ error: "Please choose a valid order status." }, 400);
         changes.fulfilment = fulfilment;
-        changes.fulfilmentUpdatedAt = new Date();
+        // A plaque's 12 and 24 months run from dispatch, so saving "dispatched" again (for
+        // example with new tracking details) keeps the original date
+        if (!(o && fulfilment === "dispatched" && o.fulfilment === "dispatched" && (plaquesBought(o) || weeklyBought(o)))) changes.fulfilmentUpdatedAt = new Date();
       }
       // Optional tracking details, included in the dispatch email
       if (body?.tracking && typeof body.tracking === "object") {
@@ -419,6 +479,9 @@ export default async (req: Request, context: Context) => {
         return json(pastProjectsBody(after));
       }
     }
+
+    /* QR codes on plaques */
+    if (path === "qr" || path.startsWith("qr/")) return await handleQr(path, method, req);
 
     /* Homepage video */
     if (path === "video" && method === "GET") return json({ video: await getVideoSettings() });

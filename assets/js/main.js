@@ -621,6 +621,15 @@
       delivery = Math.max(delivery, deliveryOf(p));
       if (p.deliveryNote && notes.indexOf(p.deliveryNote) === -1) notes.push(p.deliveryNote);
     });
+    // A personalised video plaque holds up everything ordered with it, so say so before payment
+    var waiting = lines.filter(function (l) { return productById(l.id).qrType === "personalised"; }).length;
+    if (waiting && lines.some(function (l) { return productById(l.id).qrType !== "personalised"; })) {
+      notes.push("Everything in this order is sent together, once your personalised video plaque is finished. If you'd like the other items sooner, please order them separately.");
+    }
+    // The latest delivery date for the whole order. Orders without a plaque have the usual 30 days (see the Delivery Policy)
+    var weekly = lines.some(function (l) { return productById(l.id).qrType === "weekly"; });
+    if (waiting) notes.push("Latest delivery date for the whole order: 30 days after I approve your video and have all the required permissions. This starts from video approval, not from the day you order.");
+    else if (weekly) notes.push((lines.some(function (l) { return productById(l.id).qrType !== "weekly"; }) ? "Everything in this order is sent together. " : "") + "Latest delivery date for the whole order: 30 days after your payment is successful.");
     subtotal = Math.round(subtotal * 100) / 100;
     return { items: items, subtotal: subtotal, delivery: delivery, total: Math.round((subtotal + delivery) * 100) / 100, notes: notes };
   }
@@ -705,9 +714,11 @@
         "</div>"
       : "";
 
+    var qrInfo = qrPlaqueHtml(p);
+
     var buyForm = canBuy
       ? '<form class="buy-form" data-buy-form novalidate>' +
-          whatsappDesign +
+          whatsappDesign + qrInfo +
           (p.personalisation
             ? '<div class="field">' +
                 '<label for="personalisation">Personalisation</label>' +
@@ -786,6 +797,67 @@
         related.hidden = true;
       }
     }
+  }
+
+  /* ---------- QR code plaques (product page only) ---------- */
+  // Shown because of the product's "QR plaque type" in the admin, never because of its name.
+
+  var LATE_HTML = "<p>If I can't meet the latest date, I'll tell you and offer a new one. If you'd rather cancel, you'll get a full refund for whatever is late, including delivery. See <a href=\"/delivery-returns\">Delivery &amp; Returns</a>.</p>";
+
+  function qrPlaqueHtml(p) {
+    if (p.qrType !== "weekly" && p.qrType !== "personalised") return "";
+    var facts = "You need a phone or tablet with internet access. Videos open on YouTube, which may show adverts or suggest other videos. ";
+    var terms = 'See the <a href="/terms#video-plaques">Terms of Sale</a>';
+    if (p.qrType === "weekly") {
+      return '<div class="qr-info"><h2>How it works</h2>' +
+        "<p>Scan the plaque with your phone's camera to watch a short motivational video. There are five, chosen by me: a different one for each weekday, Monday to Friday. Friday's plays over the weekend, then the week starts again.</p>" +
+        "<p>" + facts + "I'll keep the QR code and its videos available for at least 24 months from dispatch. If YouTube removes one, I'll replace it with a similar one. " + terms + ".</p>" +
+        "<h2>Production and delivery</h2><p><strong>Your weekly motivational plaque takes up to 5 working days to make, starting when your order is successfully paid.</strong> Working days are Monday to Friday, not including bank holidays in England. Once your plaque is finished, it will be dispatched using Royal Mail or Evri. Delivery is additional to production time and normally takes 2–4 working days after dispatch.</p>" +
+        "<p><strong>You'll receive it no later than 30 days after your payment is successful.</strong> If you order other items at the same time, everything is sent together, once your plaque is finished. If your order also has a personalised video plaque, the 30 days for the whole order start when I approve your video.</p>" + LATE_HTML +
+      "</div>";
+    }
+    var message = "Hi Rogers Made, here is the video for my Personalised Video QR Plaque.\nMy order reference is: RM-";
+    return '<div class="qr-info"><h2>How it works</h2><ol>' +
+        "<li>Order your plaque and keep your order reference (it starts with RM-).</li>" +
+        "<li>Send me your video on WhatsApp within 14 days, with your order reference. If you're buying more than one plaque, send one video for each.</li>" +
+        "<li>I check it, upload it to YouTube as an unlisted video and link it to your plaque's own QR code.</li>" +
+        "<li>I test the code, make your plaque and send it to you.</li>" +
+      "</ol>" +
+      "<h2>Your video</h2><ul>" +
+        "<li>It can be up to <strong>40 seconds</strong> long.</li>" +
+        "<li><strong>No children</strong> (anyone under 18) can appear in it, including in the background.</li>" +
+        "<li>It must be yours to use, and everyone in it must agree.</li>" +
+        "<li>It can't be unlawful, hateful, sexually explicit, violent or harassing, or break YouTube's rules.</li>" +
+      "</ul>" +
+      "<p><strong>Unlisted isn't private.</strong> Your video won't normally appear in YouTube searches, but anyone with the link or the plaque can watch it and share it.</p>" +
+      "<p>I'll ask you to confirm these points at checkout. " + facts + terms + ' and <a href="/privacy#video-plaques">how videos are used</a>.</p>' +
+      "<h2>Production and delivery</h2>" +
+      "<p><strong>Your personalised plaque takes up to 7 working days to make, starting once I've approved your video and received the required permissions.</strong> Once your plaque is finished, it will be dispatched using Royal Mail or Evri. Delivery is additional to production time and normally takes 2–4 working days after dispatch.</p>" +
+      "<p><strong>You'll receive it no later than 30 days after I approve your video and have all the required permissions. The 30 days start from video approval, not from the day you order.</strong> This means your plaque may arrive more than 30 days after you order. I'll ask you to agree to this at checkout.</p>" + LATE_HTML +
+      "<p>The 7 working days are for making your plaque. They start once all of these have happened:</p><ul>" +
+        "<li>you've paid and given the permissions at checkout</li>" +
+        "<li>I've received your video</li>" +
+        "<li>I've checked it and told you it's approved. I do this within 2 working days of receiving it.</li>" +
+      "</ul>" +
+      "<p>If I can't use your video, I'll tell you why and ask for another. The 7 working days and the 30 days for delivery won't start until I've approved the replacement. If I haven't received a video I can approve within 30 days of your order, either of us can cancel and you'll get a full refund, including delivery.</p>" +
+      "<p>If you order other items at the same time, I'll send everything together once your plaque is ready, so the same latest delivery date applies to all of it. If you'd like them sooner, please order them separately.</p>" +
+      "<h2>Changing your video</h2><p>You can't change the video yourself, so please contact me first.</p>" +
+      "<p><strong>Before dispatch.</strong> You can have one free change of video for each personalised plaque before it's dispatched. This is separate from your free change after dispatch. Sending another video because I couldn't accept one, or because I made a mistake, doesn't count. Please send the new video within 14 days of asking for the change. It must meet the same rules. The 7 working days and the 30 days for delivery start again when I approve it. If your order was already late when you asked, you keep any right you had to cancel it.</p>" +
+      "<p>If the new video doesn't arrive within the 14 days, I'll remind you. If I still haven't received it 7 days after the reminder, I can finish your order using the last video I approved, as long as I still have permission to use it. I'll tell you if I do, and the 7 working days and the 30 days for delivery start again from that day.</p>" +
+      "<p><strong>After dispatch.</strong> You can have one free change of video for each personalised plaque, for any reason, if you ask within 12 months of dispatch. The new video must meet the same rules, and your QR code stays the same. Fixing a fault is always free and never counts as your free change. Replacing a video that YouTube or I removed because of its content does count as your free change, unless I should have spotted the problem when I approved it.</p>" +
+      "<p><strong>Further changes.</strong> Any other change, before or after dispatch, is at my discretion and I may decline it. The exception is a video that YouTube or I have removed because of its content within 24 months of dispatch, which is explained under <strong>If your video is removed or restricted</strong>. If I agree to a further change, I'll tell you any price, and any new delivery date, before you decide whether to go ahead. I won't charge you anything unless you agree.</p>" +
+      "<h2>How long your video is available</h2><p>I'll keep your QR code working, and your video on YouTube, for at least 24 months from dispatch. The exceptions are if the code is switched off or deleted for a reason given in the Terms of Sale, or while a video that has been removed or restricted is being put right or replaced.</p>" +
+      "<p><strong>If your video is removed or restricted.</strong> This applies if YouTube removes or restricts your video, or if I remove it because it breaks the rules for videos on this page. If your video stops working, tell me. If I find out first, I'll tell you. I'll find out what I can about why, explain the reason if I know it, and try to get it working again within a reasonable time. If YouTube's decision looks like a mistake, I'll ask YouTube to review it, or upload the video again if YouTube's rules allow.</p><ul>" +
+        "<li><strong>If the cause is something in your video,</strong> such as music you didn't have permission to use, or content that breaks YouTube's rules or the rules for videos on this page, I may not be able to put the same video back. The same terms apply whether YouTube or I removed it, unless I should have spotted the problem when I approved your video, as explained in the next point. For 24 months from dispatch, you can send a suitable new video for the same QR code. If your free change after dispatch is still available, this uses it and there's nothing to pay. If you've already used it, or it has expired, I'll charge no more than £5. I'll tell you the charge first, and I won't go ahead or charge you unless you agree.</li>" +
+        "<li><strong>If I should have spotted the problem when I approved your video,</strong> that's my mistake. This means something that was already visible and that I could reasonably have identified, such as a child in the background. You can send a suitable new video for the same QR code, completely free, and it won't count as your free change.</li>" +
+        "<li><strong>If the cause is anything else,</strong> such as a mistake by YouTube, a problem with my channel or a mistake by me, including removing your video in error, I'll put it right at no cost to you, and it won't count as your free change.</li>" +
+        "<li><strong>When I can refuse a new video.</strong> I may refuse one that breaks the rules for videos on this page, the law, copyright or YouTube's rules. I'll tell you why, and you can send a different one.</li>" +
+        "<li><strong>If your plaque can't be put right within a reasonable time,</strong> you may be entitled to a price reduction or a refund, depending on the cause. If it's something I'd put right for free, I'll offer you one, in line with your legal rights. The amount will depend on what's gone wrong and, where the law allows, how long you've used the plaque.</li>" +
+      "</ul>" +
+      '<h2>Already ordered?</h2><p>Add your order reference to the message, attach your video, then press send.</p>' +
+      '<a class="whatsapp-design-button" href="https://wa.me/447448875673?text=' + encodeURIComponent(message) +
+        '" target="_blank" rel="noopener noreferrer" aria-label="Send your video on WhatsApp (opens WhatsApp in a new tab)"><span>Send Your Video on WhatsApp</span></a>' +
+    "</div>";
   }
 
   /* ---------- Share product (product page only) ---------- */
@@ -1048,6 +1120,73 @@
     render();
   }
 
+  /* ---------- Back from Stripe ----------
+     Asks the server, which asks Stripe, whether this order is paid. Until the answer is
+     yes, the page doesn't say so and the basket is kept. At most three checks. */
+
+  function showPaymentResult(ref, token, success, forgetCheckout) {
+    var waiting = document.querySelector("[data-order-waiting]");
+    // The private code is taken out of the address but kept with this page's history
+    // entry, so refreshing the page can check again
+    var saved = (window.history && history.state) || {};
+    token = token || saved.paymentToken || "";
+    var done = saved.paymentDone === true;
+    function remember() {
+      if (window.history && history.replaceState) history.replaceState({ paymentToken: token, paymentDone: done }, "", location.pathname + "?paid=" + encodeURIComponent(ref));
+    }
+    remember();
+
+    waiting.hidden = false;
+    waiting.focus({ preventScroll: true });
+
+    function received() {
+      forgetCheckout();
+      // Only the first time: refreshing later must not empty a new basket
+      if (!done) saveBasket([]);
+      done = true;
+      remember();
+      waiting.hidden = true;
+      success.querySelector("[data-order-ref]").textContent = ref.slice(0, 40);
+      success.hidden = false;
+      success.focus({ preventScroll: true });
+    }
+
+    function notReceived(eyebrow, heading, text) {
+      waiting.querySelector("[data-waiting-eyebrow]").textContent = eyebrow;
+      waiting.querySelector("[data-waiting-heading]").textContent = heading;
+      waiting.querySelector("[data-waiting-text]").textContent = text;
+      waiting.querySelector("[data-waiting-basket]").hidden = false;
+    }
+
+    function check(retries) {
+      fetch("/api/checkout/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ref: ref, token: token }),
+        keepalive: true
+      }).then(function (res) {
+        if (res.status === 400 || res.status === 404) return "unknown";
+        return res.json().then(function (data) { return data.status; });
+      }).catch(function () { return "pending"; /* couldn't ask: same as no answer yet */ }).then(function (status) {
+        // "refunded" was paid first
+        if (status === "paid" || status === "refunded") return received();
+        if (status === "failed" || status === "expired") {
+          return notReceived("Payment not completed", "Your payment didn't go through.", "No order has been placed. Your basket is saved, so you can try again whenever you're ready.");
+        }
+        if (status === "unknown") return unknown();
+        if (retries > 0) { setTimeout(function () { check(retries - 1); }, 3000); return; }
+        notReceived("Payment not confirmed yet", "We're waiting for your payment to be confirmed.", "Stripe hasn't confirmed payment for order " + ref.slice(0, 40) + " yet. If you've paid, please don't pay again: you'll get a confirmation email as soon as it goes through. You can refresh this page to check again.");
+      });
+    }
+
+    function unknown() {
+      notReceived("Payment not confirmed", "We couldn't check this payment.", "If you've paid, please look for your order confirmation email before trying again.");
+    }
+
+    if (token) check(2);
+    else unknown();
+  }
+
   /* ---------- Checkout page ----------
      The form sends the basket and delivery details to /api/checkout,
      which creates a Stripe-hosted Checkout page (test mode) and
@@ -1062,6 +1201,8 @@
     var layout = document.querySelector("[data-checkout-layout]");
     var summary = document.querySelector("[data-checkout-summary]");
     var empty = document.querySelector("[data-checkout-empty]");
+    var videoBlock = form.querySelector("[data-video-permissions]");
+    var paymentStep = form.querySelector("[data-payment-step]");
     var success = document.querySelector("[data-order-success]");
     var status = form.querySelector("[data-form-status]");
     var submit = form.querySelector('[type="submit"]');
@@ -1083,25 +1224,10 @@
     }
     function forgetCheckout() { try { localStorage.removeItem(LAST_KEY); } catch (e) { /* storage unavailable */ } }
 
-    // Back from Stripe after a successful payment
+    // Back from Stripe: say "Payment received" only once the server has confirmed it with Stripe
     if (params.get("paid")) {
-      forgetCheckout();
-      // Ask the server to check the payment with Stripe straight away, so the order is
-      // confirmed (and the confirmation email sent) without waiting for Stripe's webhook
-      if (params.get("t")) {
-        fetch("/api/checkout/confirm", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ref: params.get("paid"), token: params.get("t") }),
-          keepalive: true
-        }).catch(function () { /* the webhook or the 2-hour check still confirms it */ });
-        if (window.history && history.replaceState) history.replaceState(null, "", location.pathname + "?paid=" + encodeURIComponent(params.get("paid")));
-      }
-      saveBasket([]);
       layout.hidden = true;
-      success.querySelector("[data-order-ref]").textContent = params.get("paid").slice(0, 40);
-      success.hidden = false;
-      success.focus({ preventScroll: true });
+      showPaymentResult(params.get("paid"), params.get("t"), success, forgetCheckout);
       return;
     }
     // Show the test-card notice only while the server says payments are in Stripe test mode
@@ -1137,6 +1263,11 @@
         '<div class="checkout-items">' + lines.map(function (l) { return lineHtml(l, lines, false); }).join("") + "</div>" +
         summaryRowsHtml(t).replace("<dt>Total</dt>", "<dt>Total payable</dt>");
       submit.textContent = "Continue to secure payment — " + money(t.total);
+      // Personalised video plaques only: the confirmations (the server checks them too)
+      var needsVideo = lines.some(function (l) { return productById(l.id).qrType === "personalised"; });
+      videoBlock.hidden = !needsVideo;
+      videoBlock.querySelectorAll("[data-must-tick]").forEach(function (box) { box.required = needsVideo; });
+      paymentStep.textContent = needsVideo ? "04" : "03";
       return { lines: lines, totals: t };
     }
 
@@ -1187,6 +1318,10 @@
         },
         botField: val("bot-field")
       };
+      if (!videoBlock.hidden) {
+        payload.videoPermissions = { version: videoBlock.getAttribute("data-video-permissions") };
+        videoBlock.querySelectorAll('input[type="checkbox"]').forEach(function (box) { payload.videoPermissions[box.name.replace("video-", "")] = box.checked; });
+      }
 
       released.then(function () {
         var previous = lastCheckout();

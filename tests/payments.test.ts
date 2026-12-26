@@ -65,7 +65,7 @@ let initialStock = 0;
 beforeEach(async () => { stripeCalls = []; emails = []; sessions.clear(); process.env.ROGERS_STRIPE_WEBHOOK_SECRET = SECRET; process.env.RESEND_API_KEY = "re_test_only"; initialStock = await stock(); });
 afterEach(async () => {
   delete process.env.ROGERS_STRIPE_SECRET_KEY;
-  await client.exec("truncate order_emails, orders");
+  await client.exec("truncate order_emails, qr_codes, orders");
   await client.query("update products set stock = $1 where id = $2", [initialStock, PRODUCT]);
 });
 

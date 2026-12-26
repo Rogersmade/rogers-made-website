@@ -90,7 +90,7 @@ beforeEach(() => {
   process.env.ROGERS_STRIPE_SECRET_KEY = "rk_test_notarealkey";
 });
 afterEach(async () => {
-  await client.exec("truncate order_emails, orders");
+  await client.exec("truncate order_emails, qr_codes, orders");
   for (const p of initialStock) await client.query("update products set stock = $1 where id = $2", [p.stock, p.id]);
   delete process.env.ROGERS_STRIPE_WEBHOOK_SECRET;
   delete process.env.ROGERS_STRIPE_SECRET_KEY;
