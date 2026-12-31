@@ -71,14 +71,21 @@
     return widths.map(function (w) { return imgUrl(src, w) + " " + w + "w"; }).join(", ");
   }
 
-  function picture(src, alt, widths, sizes, eager) {
+  // The main product photo. Keep these in step with PHOTO_WIDTHS and PHOTO_SIZES in
+  // netlify/lib/product-seo.ts: the product page's HTML asks for this photo early, and the
+  // browser only reuses it here if the addresses match exactly.
+  var PHOTO_WIDTHS = [800, 1200, 1600];
+  var PHOTO_SIZES = "(max-width: 900px) 92vw, 50vw";
+
+  // priority: "high" or "low" tells the browser which photos to fetch first (optional)
+  function picture(src, alt, widths, sizes, eager, priority) {
     var set = srcset(src, widths);
     return '<img src="' + esc(imgUrl(src, widths[widths.length - 1])) + '"' +
       (CONTAIN[src] ? ' class="fit-contain"' : "") +
       (set ? ' srcset="' + esc(set) + '" sizes="' + esc(sizes) + '"' : "") +
       ' alt="' + esc(alt) + '"' +
       (set ? ' data-fallback="' + esc(src) + '" onerror="this.onerror=null;this.removeAttribute(\'srcset\');this.src=this.dataset.fallback"' : "") +
-      (eager ? "" : ' loading="lazy"') + ' decoding="async">';
+      (eager ? "" : ' loading="lazy"') + (priority ? ' fetchpriority="' + priority + '"' : "") + ' decoding="async">';
   }
 
   function categoryById(id) {
@@ -424,9 +431,25 @@
     var current = 0;
     var swiped = false;
 
+    // Each further photo is only downloaded when the customer asks for it (arrow, thumbnail,
+    // swipe or full-screen viewer). The photo already showing stays until the next is ready.
     function show(i) {
-      current = (i + images.length) % images.length;
-      holder.innerHTML = picture(images[current], photoAlt(current), [800, 1200, 1600], "(max-width: 900px) 92vw, 50vw", true);
+      var next = (i + images.length) % images.length;
+      if (next === current) return;
+      current = next;
+      var box = document.createElement("div");
+      box.innerHTML = picture(images[next], photoAlt(next), PHOTO_WIDTHS, PHOTO_SIZES, true);
+      var img = box.firstChild;
+      function swap() {
+        if (current !== next || img.parentNode === holder) return;
+        holder.innerHTML = "";
+        holder.appendChild(img);
+        holder.classList.remove("is-loading");
+      }
+      holder.classList.add("is-loading");
+      img.addEventListener("load", swap);
+      img.addEventListener("error", swap);
+      if (img.complete) swap();
       if (count) count.textContent = (current + 1) + " / " + images.length;
       thumbs.forEach(function (b, n) {
         if (n === current) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
@@ -450,16 +473,10 @@
       if (swiped) { swiped = false; e.preventDefault(); return; }
       openViewer(images, current, photoAlt, show);
     });
-
-    // Preload the next photos so switching feels instant
-    if (images.length > 1 && useImageCdn) {
-      setTimeout(function () {
-        images.slice(1).forEach(function (src) { new Image().src = imgUrl(src, 1200); });
-      }, 1500);
-    }
   }
 
-  function openViewer(images, start, photoAlt, onChange) {
+  // onClose (optional) is told which photo was showing when the viewer closed
+  function openViewer(images, start, photoAlt, onClose) {
     var multi = images.length > 1;
     var current = start;
     var opener = document.activeElement;
@@ -485,13 +502,13 @@
       current = (i + images.length) % images.length;
       stage.innerHTML = picture(images[current], photoAlt(current), [1000, 1536], "100vw", true);
       if (countEl) countEl.textContent = (current + 1) + " / " + images.length;
-      if (onChange) onChange(current);
     }
 
     function close() {
       document.removeEventListener("keydown", onKey);
       document.body.classList.remove("viewer-open");
       box.remove();
+      if (onClose) onClose(current);
       if (opener && opener.focus) opener.focus();
     }
 
@@ -658,6 +675,46 @@
     "</div>";
   }
 
+  /* ---------- Product descriptions ----------
+     Lays out the text saved in the admin, without changing any wording:
+     lines starting "- " or "* " become bullet points, "1. " a numbered list,
+     **words** bold, and a short line on its own (e.g. "How to order:") a heading. */
+
+  var BULLET = /^[-*\u2022]\s+/;
+  var NUMBER = /^(\d{1,2})[.)]\s+/;
+
+  function boldHtml(text) {
+    return esc(text).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  }
+
+  function isHeading(line) {
+    if (/^\*\*[^*]+\*\*$/.test(line)) return true;
+    return line.length <= 40 && line.split(/\s+/).length <= 6 && !/[.!?,;]$/.test(line) && !BULLET.test(line) && !NUMBER.test(line);
+  }
+
+  function descriptionHtml(paragraphs) {
+    var texts = paragraphs.map(function (t) { return String(t == null ? "" : t).trim(); }).filter(Boolean);
+    return texts.map(function (text, i) {
+      var lines = text.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+      if (lines.length === 1 && i < texts.length - 1 && isHeading(lines[0])) {
+        return '<h2 class="detail-heading">' + esc(lines[0].replace(/^\*\*|\*\*$/g, "")) + "</h2>";
+      }
+      // Neighbouring lines of the same kind are kept together as one list or paragraph
+      var groups = [];
+      lines.forEach(function (line) {
+        var number = NUMBER.exec(line);
+        var kind = BULLET.test(line) ? "ul" : number ? "ol" : "p";
+        var last = groups[groups.length - 1];
+        if (!last || last.kind !== kind) groups.push(last = { kind: kind, start: number ? Number(number[1]) : 1, lines: [] });
+        last.lines.push(boldHtml(line.replace(kind === "ul" ? BULLET : kind === "ol" ? NUMBER : "", "")));
+      });
+      return groups.map(function (g) {
+        if (g.kind === "p") return "<p>" + g.lines.join("<br>") + "</p>";
+        return "<" + g.kind + (g.start !== 1 ? ' start="' + g.start + '"' : "") + "><li>" + g.lines.join("</li><li>") + "</li></" + g.kind + ">";
+      }).join("");
+    }).join("");
+  }
+
   /* ---------- Product page ---------- */
 
   function initProduct() {
@@ -698,7 +755,7 @@
     var details = (p.details || []).map(function (d) {
       return "<li><span>" + esc(d[0]) + "</span><span>" + esc(d[1]) + "</span></li>";
     }).join("");
-    var features = (p.features || []).map(function (f) { return "<li>" + esc(f) + "</li>"; }).join("");
+    var features = (p.features || []).map(function (f) { return "<li>" + esc(String(f).replace(BULLET, "")) + "</li>"; }).join("");
 
     // WhatsApp design enquiry: every Moments in Wood product, plus the Personalised Oak Name Sign
     var whatsappDesign = p.category === "moments-in-wood" || p.id === "personalised-oak-name-sign"
@@ -745,7 +802,7 @@
           '<div class="gallery-main" data-gallery-main>' +
             (images[0]
               ? '<button type="button" class="gallery-zoom" data-gallery-open aria-label="View larger photo">' +
-                  '<span data-gallery-image>' + picture(images[0], photoAlt(0), [800, 1200, 1600], "(max-width: 900px) 92vw, 50vw", true) + "</span>" +
+                  '<span data-gallery-image>' + picture(images[0], photoAlt(0), PHOTO_WIDTHS, PHOTO_SIZES, true, "high") + "</span>" +
                   '<span class="gallery-zoom-hint" aria-hidden="true">' + ZOOM + "</span>" +
                 "</button>"
               : "") +
@@ -758,7 +815,7 @@
           (multi
             ? '<div class="gallery-thumbs">' + images.map(function (src, i) {
                 return '<button type="button" data-index="' + i + '" aria-label="Show photo ' + (i + 1) + " of " + images.length + '"' +
-                  (i === 0 ? ' aria-current="true"' : "") + ">" + picture(src, "", [200, 300], "120px") + "</button>";
+                  (i === 0 ? ' aria-current="true"' : "") + ">" + picture(src, "", [200, 300], "(max-width: 900px) 17vw, 8vw", false, "low") + "</button>";
               }).join("") + "</div>"
             : "") +
         "</div>" +
@@ -772,16 +829,20 @@
           "</div>" +
           '<div class="detail-meta-row">' + stockHtml(p) + shareHtml() + "</div>" +
           buyForm +
-          '<div class="detail-description">' + paragraphs.map(function (t) { return "<p>" + esc(t) + "</p>"; }).join("") + "</div>" +
+          '<div class="detail-description">' + descriptionHtml(paragraphs) + "</div>" +
           (features ? '<h2 class="detail-subhead">' + esc(p.featuresTitle || "Features") + '</h2><ul class="detail-features">' + features + "</ul>" : "") +
           (details ? '<ul class="detail-list">' + details + "</ul>" : "") +
           '<p class="detail-note">Every piece is made by hand, so grain, colour and small details will vary. One delivery charge per order: if you buy more than one piece, you pay the highest delivery charge in your basket.</p>' +
         "</div>" +
-      "</div>";
+      "</div>" +
+      (canBuy ? buyBarHtml(p) : "");
 
     initGallery(root, images, photoAlt);
     initShare(root.querySelector("[data-share]"), p);
-    if (canBuy) initBuyForm(root.querySelector("[data-buy-form]"), p);
+    if (canBuy) {
+      var buyBar = initBuyBar(root.querySelector("[data-buy-bar]"), root.querySelector("[data-buy-form]"));
+      initBuyForm(root.querySelector("[data-buy-form]"), p, buyBar);
+    }
 
     var related = document.querySelector("[data-related]");
     if (related) {
@@ -974,7 +1035,50 @@
     return set;
   }
 
-  function initBuyForm(form, p) {
+  /* ---------- Price and Add to basket bar (phones and tablets) ----------
+     Fixed to the bottom of the screen while the page's own Add to basket button is out of
+     sight. It presses that same button, so personalisation, quantity and stock are always
+     checked in one place. QR plaques have information to read before buying, so there the
+     bar goes to that information instead. */
+
+  function buyBarHtml(p) {
+    return '<div class="buy-bar" data-buy-bar role="region" aria-label="Buy ' + esc(p.name) + '" hidden>' +
+      '<div class="buy-bar-info">' + priceHtml(p, "buy-bar-price") + '<p class="buy-bar-added" aria-hidden="true">Added to your basket.</p></div>' +
+      (p.qrType
+        ? '<button type="button" class="button buy-bar-button" data-buy-bar-read>View details</button>'
+        : '<button type="button" class="button buy-bar-button" data-buy-bar-add>Add to basket</button>') +
+      '<a class="button buy-bar-button buy-bar-basket" href="/basket">View basket</a>' +
+    "</div>";
+  }
+
+  // Returns a function that switches the bar between "Add to basket" and "View basket"
+  function initBuyBar(bar, form) {
+    var button = form.querySelector(".buy-button");
+    var add = bar.querySelector("[data-buy-bar-add]");
+    var read = bar.querySelector("[data-buy-bar-read]");
+    if (add) add.addEventListener("click", function () { button.click(); });
+    if (read) read.addEventListener("click", function () { form.scrollIntoView(); });
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(function (entries) {
+        bar.hidden = entries[entries.length - 1].isIntersecting;
+      }).observe(button);
+      document.body.classList.add("has-buy-bar");
+    }
+    form.addEventListener("input", function () { setState(""); });
+    form.addEventListener("click", function (e) {
+      if (e.target.closest(".qty")) setState("");
+    });
+
+    // state: "" (can add), "added" (just added) or "full" (all stock is already in the basket)
+    function setState(state) {
+      if (button.disabled && state === "") state = "full";
+      bar.classList.toggle("is-added", state === "added");
+      bar.classList.toggle("show-basket", state !== "");
+    }
+    return setState;
+  }
+
+  function initBuyForm(form, p, setBar) {
     var status = form.querySelector("[data-buy-status]");
     var note = form.querySelector('[name="personalisation"]');
     var qtyInput = form.querySelector('[name="quantity"]');
@@ -993,6 +1097,7 @@
 
     if (refresh() < 1) {
       status.innerHTML = '<p>All available stock of this piece is already in your basket. <a href="/basket">View basket</a></p>';
+      setBar("full");
     }
 
     if (note) {
@@ -1022,6 +1127,7 @@
       if (note) note.value = "";
       qtyInput.value = 1;
       refresh();
+      setBar("added");
     });
   }
 

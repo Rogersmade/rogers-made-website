@@ -13,13 +13,30 @@
 [functions."product-page"]
   included_files = ["product.html"]
 
+# Photos: kept by the browser for 7 days. For 30 days after that the saved copy still shows
+# straight away while the browser checks for a newer one, so a photo replaced under the same
+# file name is picked up. Netlify Image CDN copies the same rule onto resized versions.
+# (Uploaded photos have a new address each time, so media.mts keeps those for a year.)
+# These rules must not overlap: with a rule for all of /assets/*, the last match wins, which
+# used to cut photos to one hour.
 [[headers]]
   for = "/assets/images/*"
   [headers.values]
-    Cache-Control = "public, max-age=604800"
+    Cache-Control = "public, max-age=604800, stale-while-revalidate=2592000"
 
 [[headers]]
-  for = "/assets/*"
+  for = "/assets/video/*"
+  [headers.values]
+    Cache-Control = "public, max-age=604800, stale-while-revalidate=2592000"
+
+# Scripts and styles keep the same names in every release, so they are checked hourly
+[[headers]]
+  for = "/assets/js/*"
+  [headers.values]
+    Cache-Control = "public, max-age=3600, must-revalidate"
+
+[[headers]]
+  for = "/assets/css/*"
   [headers.values]
     Cache-Control = "public, max-age=3600, must-revalidate"
 
