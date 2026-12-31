@@ -1285,7 +1285,9 @@ nav a[aria-current="page"] {
   touch-action: pan-y;
 }
 .gallery-zoom > span[data-gallery-image] { display: block; width: 100%; height: 100%; }
-.gallery-zoom img { transition: transform 1s var(--ease); }
+.gallery-zoom img { transition: transform 1s var(--ease), opacity .2s; }
+/* The next photo is on its way (a short wait first, so quick ones don't flicker) */
+.is-loading img { opacity: .5; transition: transform 1s var(--ease), opacity .3s .12s; }
 .gallery-zoom:hover img { transform: scale(1.03); }
 .gallery-zoom-hint {
   position: absolute;
@@ -1423,20 +1425,34 @@ body.viewer-open { overflow: hidden; }
   color: var(--muted-2);
   margin-bottom: 6px;
 }
-.detail-description p {
-  color: #b9b3aa;
-  line-height: 1.9;
-  margin-bottom: 18px;
+.detail-description { color: #b9b3aa; line-height: 1.8; margin-bottom: 34px; }
+.detail-description p { margin-bottom: 16px; }
+.detail-description > p:first-child { color: var(--text); font-size: 17px; line-height: 1.7; }
+.detail-description strong { color: var(--text); font-weight: 600; }
+.detail-description ul,
+.detail-description ol { list-style: none; margin: 0 0 20px; }
+.detail-description li { position: relative; padding-left: 22px; margin-bottom: 9px; line-height: 1.7; }
+.detail-description ol { list-style: decimal; padding-left: 22px; }
+.detail-description ol li { padding-left: 4px; }
+.detail-description ol li::marker { color: var(--gold); }
+.detail-heading {
+  margin: 28px 0 10px;
+  font-size: 18px;
+  font-weight: normal;
+  line-height: 1.35;
+  color: var(--gold-light);
 }
+.detail-heading:first-child { margin-top: 0; }
 .detail-list {
   list-style: none;
   margin: 28px 0 34px;
   border-top: 1px solid var(--line);
 }
 .detail-list li {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(100px, 32%) minmax(0, 1fr);
   gap: 20px;
+  line-height: 1.55;
   padding: 15px 0;
   border-bottom: 1px solid var(--line);
   font-size: 14px;
@@ -1447,8 +1463,9 @@ body.viewer-open { overflow: hidden; }
   text-transform: uppercase;
   font-size: 11px;
   padding-top: 2px;
+  overflow-wrap: anywhere;
 }
-.detail-list li span:last-child { color: var(--text-soft); text-align: right; }
+.detail-list li span:last-child { color: var(--text-soft); }
 .detail-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .detail-note {
   margin-top: 24px;
@@ -2552,12 +2569,14 @@ body.viewer-open { overflow: hidden; }
 .qty input:focus { outline: none; background: #161512; }
 
 .detail-subhead {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 400;
   letter-spacing: 2px;
   text-transform: uppercase;
-  color: var(--muted-2);
-  margin: 8px 0 14px;
+  color: var(--gold);
+  margin: 0 0 16px;
+  padding-top: 26px;
+  border-top: 1px solid var(--line);
 }
 .detail-features {
   list-style: none;
@@ -2570,7 +2589,8 @@ body.viewer-open { overflow: hidden; }
   line-height: 1.7;
   margin-bottom: 8px;
 }
-.detail-features li::before {
+.detail-features li::before,
+.detail-description ul li::before {
   content: "";
   position: absolute;
   left: 2px;
@@ -2949,22 +2969,32 @@ body.viewer-open { overflow: hidden; }
 /* ---------- Legal pages (terms, privacy, delivery & returns) ---------- */
 
 .legal { max-width: 760px; margin: 0 auto; padding: 10px 7% 90px; box-sizing: content-box; color: var(--text-soft); font-size: 16px; line-height: 1.75; }
-.legal h2 { margin: 42px 0 12px; font-size: 20px; font-weight: normal; letter-spacing: .04em; color: var(--text); }
+.legal h2 { margin: 48px 0 16px; padding-top: 34px; border-top: 1px solid var(--line); font-size: 23px; font-weight: normal; line-height: 1.3; letter-spacing: .02em; color: var(--gold-light); }
 /* Links to a heading: the header shrinks after the page jumps and pulls the heading up
    underneath it, so leave extra room (added to html's scroll-padding-top) */
 .legal h2 { scroll-margin-top: 80px; }
-.legal p { margin: 0 0 14px; }
-.legal ul { margin: 0 0 16px; padding-left: 20px; }
-.legal li { margin-bottom: 8px; }
-.legal strong { color: var(--text); font-weight: normal; }
+.legal p { margin: 0 0 18px; }
+.legal ul { margin: 0 0 22px; padding-left: 20px; }
+.legal li { margin-bottom: 12px; padding-left: 4px; }
+.legal li::marker { color: var(--gold); }
+.legal strong { color: var(--text); font-weight: 600; }
 .legal a { color: var(--gold-light); text-underline-offset: 3px; }
 .legal-updated { font-size: 13px; color: var(--muted); }
-.legal-details { list-style: none; padding: 16px 18px !important; border: 1px solid rgba(196, 154, 108, .25); border-radius: 4px; }
-.legal-details li { margin-bottom: 4px; overflow-wrap: anywhere; }
+.legal-details { list-style: none; padding: 18px 20px !important; border: 1px solid rgba(196, 154, 108, .25); border-radius: 4px; background: var(--bg-raised); }
+.legal-details li { margin-bottom: 6px; padding-left: 0; overflow-wrap: anywhere; }
+.legal-details li:last-child { margin-bottom: 0; }
+/* List of headings at the top of each page, opened with a tap */
+.legal-contents { margin: 0 0 28px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg-raised); }
+.legal-contents summary { padding: 14px 20px; color: var(--text); cursor: pointer; }
+.legal-contents summary::marker { color: var(--gold); }
+.legal-contents ul { list-style: none; margin: 0; padding: 0 20px 12px; }
+.legal-contents li { margin: 0; padding: 0; border-top: 1px solid var(--line-soft); }
+.legal-contents a { display: block; padding: 10px 0; margin: 0; font-size: 15px; line-height: 1.45; text-decoration: none; }
+.legal-contents a:hover { text-decoration: underline; }
 .legal-tbc { display: inline-block; padding: 0 8px; border: 1px dashed var(--gold); border-radius: 3px; color: var(--gold-light); font-size: 14px; }
 @media (max-width: 600px) {
   .legal { font-size: 15px; padding-bottom: 60px; }
-  .legal h2 { margin-top: 32px; font-size: 18px; scroll-margin-top: 64px; }
+  .legal h2 { margin-top: 36px; padding-top: 28px; font-size: 20px; scroll-margin-top: 64px; }
 }
 
 /* Legal links in every footer */
@@ -3055,4 +3085,94 @@ body.viewer-open { overflow: hidden; }
   .pp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .pp-open::after { inset: 5px; }
   .pp-open:hover::after, .pp-open:focus-visible::after { inset: 6px; }
+}
+
+/* =========================================================
+   Homepage on phones and small tablets: the collections come
+   straight after the introduction, and the workshop photo
+   follows them. (Wider screens keep the photo beside the text.)
+   ========================================================= */
+@media (max-width: 800px) {
+  .home-main { display: flex; flex-direction: column; }
+  .home-main > *, .home-main .hero-visual { flex: none; }
+  /* The hero's two halves take their own places in the page */
+  .home-main .hero { display: contents; }
+  .home-main .hero-content {
+    order: 1;
+    max-width: none;
+    padding: 34px 7% 32px;
+    background:
+      radial-gradient(ellipse at 85% 30%, #3f2d1d 0%, transparent 60%),
+      linear-gradient(120deg, #171613, #221d17, #11110f);
+  }
+  .home-main #shop { order: 2; padding-top: 38px; padding-bottom: 34px; }
+  .home-main .hero-visual { order: 3; margin: 0; overflow: hidden; }
+  .home-main .band { order: 4; }
+  .home-main .contact-section { order: 5; }
+
+  .home-main .eyebrow { margin-bottom: 14px; }
+  .home-main .hero-content h1 { font-size: clamp(31px, 9.2vw, 52px); line-height: 1.12; margin-bottom: 16px; }
+  .home-main .hero-content p { font-size: 16px; line-height: 1.65; max-width: 560px; margin-bottom: 22px; }
+  .home-main #shop .section-head { gap: 16px; margin-bottom: 24px; }
+  .home-main #shop .section-title { font-size: 28px; margin-bottom: 10px; }
+
+  /* One wide tile, then two side by side: all three collections close together */
+  .home-main .collection-tiles { grid-template-columns: 1fr 1fr; gap: 12px; }
+  .home-main .collection-tile { aspect-ratio: 4 / 5; }
+  .home-main .collection-tile:first-child { grid-column: 1 / -1; aspect-ratio: 4 / 3; }
+  .home-main .collection-tile figcaption { padding: 16px; font-size: 17px; line-height: 1.25; }
+  .home-main .collection-tile:first-child figcaption { padding: 20px; font-size: 21px; }
+}
+
+/* =========================================================
+   Product page on phones and tablets: price and Add to basket
+   ========================================================= */
+.buy-bar { display: none; }
+@media (max-width: 900px) {
+  .product-section { padding-top: 24px; }
+  .product-section .breadcrumb { margin-bottom: 18px; line-height: 1.7; }
+  .product-section .product-detail { gap: 28px; }
+  .product-section .eyebrow { margin-bottom: 12px; }
+  .detail-info h1 { margin-bottom: 16px; }
+  .detail-pricing { padding-bottom: 18px; margin-bottom: 16px; }
+  .detail-pricing .detail-price:first-child { font-size: 30px; }
+
+  /* Extra room when the bar jumps to the form, as the header shrinks on the way */
+  .buy-form { scroll-margin-top: 80px; }
+
+  .buy-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 80; /* under the menu, its backdrop and the photo viewer */
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 7% calc(10px + env(safe-area-inset-bottom));
+    background: #171613;
+    border-top: 1px solid #5a4630;
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, .4);
+  }
+  .buy-bar-price { font-size: 22px; line-height: 1.2; white-space: nowrap; }
+  .buy-bar-price small { display: block; font-size: 10px; letter-spacing: 2px; text-transform: uppercase; color: var(--muted); }
+  .buy-bar-button { flex: 0 1 230px; min-height: 48px; padding: 15px 18px; white-space: nowrap; }
+  .buy-bar-basket,
+  .buy-bar-added { display: none; }
+  .buy-bar-added { font-size: 14px; line-height: 1.4; color: var(--text); }
+  .show-basket .buy-bar-basket { display: inline-block; }
+  .show-basket .buy-bar-button:not(.buy-bar-basket) { display: none; }
+  .is-added .buy-bar-added { display: block; }
+  .is-added .buy-bar-price { display: none; }
+  /* Out of the way of the on-screen keyboard while typing */
+  body:has([data-buy-form] textarea:focus, [data-buy-form] input:focus) .buy-bar { display: none; }
+  /* The end of the page can still be scrolled clear of the bar */
+  .has-buy-bar .site-footer { padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 520px) {
+  /* Stock and Share on one line, so personalisation and Add to basket sit higher */
+  .product-section .detail-meta-row { flex-flow: row wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
+  .product-section .share-product { flex-direction: row; }
+  .product-section .share-button { width: auto; padding-left: 14px; padding-right: 14px; }
 }

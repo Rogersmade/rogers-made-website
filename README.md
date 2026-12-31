@@ -86,6 +86,10 @@ Every deploy preview gets a copy of the live database, including real customers'
 
 It only writes when two independent checks agree: Netlify reports an **unpublished Deploy Preview**, and the database server reports a branch ID that is valid and **different from the live database's** (`PRODUCTION_DB_BRANCH_ID`). `PREVIEW_CLEANUP_ENABLED` must also be exactly `true`, but that is only an off switch. `PRODUCTION_DB_BRANCH_ID` holds the live database's branch ID, read from the live site's Admin; its format is checked when the code starts, and if it is ever missing or invalid the clean-up refuses everywhere. The Orders tab shows the database branch ID (admins only).
 
+### Laying out product descriptions
+
+The product page lays out descriptions from simple typing in the admin's description box; the wording is never changed. Leave a blank line between paragraphs. Lines starting `- ` or `* ` become bullet points, `1. ` a numbered list, `**words**` bold, and a short line on its own (up to six words with no full stop, e.g. "How to order:") a heading.
+
 ## Contact details & social links
 
 Edit **`assets/js/settings.js`** to add your email, phone and social links (Instagram, Facebook, TikTok, Pinterest, YouTube, Etsy). Anything left blank is hidden automatically.
@@ -105,4 +109,8 @@ Buttons can pre-fill the form:
 
 ## Images
 
-Product images are resized automatically by Netlify's Image CDN, so large phone photos are fine. Placeholder photography in `assets/images/placeholders/` comes from Pexels and Unsplash (free licences). Swap it for your own workshop photos by replacing the files with the same names, or by updating the paths in `index.html`.
+Product images are resized automatically by Netlify's Image CDN, so large phone photos are fine. On a product page only the main photo and the small thumbnails load at first; each larger photo loads when the customer opens it. The main photo's sizes are set in both `assets/js/main.js` and `netlify/lib/product-seo.ts` (`PHOTO_WIDTHS`, `PHOTO_SIZES`) and must match.
+
+Browsers keep photos in `assets/images/` for 7 days, so a photo replaced under the same file name can take that long to change for returning visitors.
+
+Placeholder photography in `assets/images/placeholders/` comes from Pexels and Unsplash (free licences). Swap it for your own workshop photos by replacing the files with the same names, or by updating the paths in `index.html`.

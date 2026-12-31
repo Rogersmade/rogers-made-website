@@ -46,6 +46,17 @@ export function shareImage(src: string) {
   return absoluteImage(src);
 }
 
+// The main product photo, asked for in the page's <head> so it starts loading straight away
+// instead of after the shop data and scripts. The addresses must match the ones main.js
+// builds (imgUrl, PHOTO_WIDTHS and PHOTO_SIZES), or the photo would be downloaded twice.
+export const PHOTO_WIDTHS = [800, 1200, 1600];
+export const PHOTO_SIZES = "(max-width: 900px) 92vw, 50vw";
+export function preloadPhoto(src: string) {
+  if (!src.startsWith("/")) return "";
+  const set = PHOTO_WIDTHS.map((w) => `/.netlify/images?url=${encodeURIComponent(src)}&w=${w}&q=75 ${w}w`).join(", ");
+  return `<link rel="preload" as="image" imagesrcset="${attr(set)}" imagesizes="${PHOTO_SIZES}" fetchpriority="high">`;
+}
+
 const plain = (s: string) => s.replace(/\s+/g, " ").trim();
 
 function shorten(text: string, max = 160) {
@@ -117,8 +128,10 @@ export function productSeo(p: ProductRow) {
     itemListElement: trail.map((t, i) => ({ "@type": "ListItem", position: i + 1, name: t.name, item: t.item })),
   };
 
+  const preload = images.length ? preloadPhoto(images[0]) : "";
   const tags = [
     `<title>${attr(title)}</title>`,
+    ...(preload ? [preload] : []),
     `<meta name="description" content="${attr(description)}">`,
     `<meta name="robots" content="index, follow, max-image-preview:large">`,
     `<link rel="canonical" href="${attr(url)}">`,
